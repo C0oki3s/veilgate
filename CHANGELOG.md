@@ -35,7 +35,16 @@ Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Changed
 
 - Upgrade note: if you start `veilgate-admin` by hand and need it on another
-  interface, pass `--addr` explicitly. Existing admin users are unchanged.
+  interface, pass `--addr` explicitly.
+- Upgrade note: an admin user that still has the pre-1.1.9 default password
+  and has not changed it gets a new one-time password, printed once to the
+  admin log (`journalctl -u veilgate-admin | grep 'one-time password'`).
+  Users who already changed their password are unchanged.
+- The Docker image now also ships `/veilgate-admin`, and both binaries report
+  the release version (`--version`). `install.sh` restarts the services so an
+  upgrade loads the new binaries, and shows the admin one-time password.
+- CI now checks `install.sh`, the GoReleaser config and archives, and smoke
+  tests the Docker image before publishing.
 
 See [BUGS.md](BUGS.md) for the full lifecycle of each report.
 
