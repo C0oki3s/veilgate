@@ -7,6 +7,40 @@ Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
+## [1.1.9] — Unreleased
+
+### Security
+
+- **VG-2026-001 (Critical / High):** the admin REST API now enforces the
+  same forced password change as the UI. A fresh admin DB gets a random
+  one-time password printed once to the server log instead of a well-known
+  default. New `POST /api/v1/auth/password`. Secrets (`challenge.secret`,
+  `metrics.api_key`, `telemetry.otlp.headers`) are redacted from
+  `GET /api/v1/config` and `GET /api/v1/config/raw`; sending the marker back
+  keeps the stored value. `veilgate-admin` now listens on `127.0.0.1:8888`
+  by default. Rule saves must be `.yaml`/`.yml` and valid YAML, and
+  `challenge.yaml` paths must stay under `/_g/`. Reported by
+  [kta1kri](https://github.com/kta1kri).
+- **VG-2026-003 (Low):** a request path with invalid UTF-8 no longer panics
+  the endpoint metrics. Reported by [kta1kri](https://github.com/kta1kri).
+- **VG-2026-004 (Medium):** endpoint metrics cap distinct path buckets at
+  1,000 and count the rest under `{other}`.
+
+### Fixed
+
+- **VG-2026-002 (Low):** a missing or invalid `challenge.yaml` at startup
+  no longer makes the proxy drop every request; built-in challenge defaults
+  are used with a warning. Reported by [kta1kri](https://github.com/kta1kri).
+
+### Changed
+
+- Upgrade note: if you start `veilgate-admin` by hand and need it on another
+  interface, pass `--addr` explicitly. Existing admin users are unchanged.
+
+See [BUGS.md](BUGS.md) for the full lifecycle of each report.
+
+---
+
 ## [1.1.5] — 2026-05-29
 
 ### Added

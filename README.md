@@ -206,6 +206,9 @@ signals. Rules come from one place:
   default challenge secret.
 - Treat files under `rules/` as security policy. Review and version them.
 - Start with conservative thresholds and tune from observed traffic.
+- Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md).
+  Known issues and their status are on the [bug board](BUGS.md), and
+  reporters are credited in [CONTRIBUTORS.md](CONTRIBUTORS.md).
 
 ## Development
 

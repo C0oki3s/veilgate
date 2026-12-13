@@ -20,7 +20,7 @@ veilgate-admin --config /etc/veilgate/veilgate.yaml --addr 127.0.0.1:8888
 | Flag | Default | Notes |
 | --- | --- | --- |
 | `--config` | `veilgate.yaml` if it exists, otherwise `~/.veilgate/veilgate.yaml` | Config file loaded, rendered, and edited by the dashboard. |
-| `--addr` | `:8888` | Listen address passed to `http.ListenAndServe`. |
+| `--addr` | `127.0.0.1:8888` | Listen address passed to `http.ListenAndServe`. |
 | `--user` | empty | Seeds a first user or updates an existing user's password when used with `--pass`. |
 | `--pass` | empty | Password for `--user`. |
 | `--db` | `<config-dir>/admin.db` | SQLite DB for users, sessions, reset tokens, and audit rows. Linux installs pass `/var/lib/veilgate/admin.db`. |
@@ -35,7 +35,7 @@ Installer default:
 Manual binary default:
 
 ```text
-:8888
+127.0.0.1:8888
 ```
 
 ## Startup Sequence
@@ -104,20 +104,36 @@ session cookie as the browser UI.
 | `/api/v1/rules/{name}` | `DELETE` | protected | Deletes one rule file. |
 | `/api/v1/signals` | `GET` | protected | Returns built-in signals, overrides, custom signals, and file path. |
 | `/api/v1/signals` | `PUT` | protected | Writes signal overrides and custom signals. |
+| `/api/v1/auth/password` | `POST` | protected | Changes the caller's password. Body: `current_password`, `new_password`. Clears the first-run lock. |
 | `/api/v1/openapi` | `GET` | protected | Returns blueprint content and parsed path count. |
 | `/api/v1/openapi` | `PUT` | protected | Replaces blueprint content. |
 | `/api/v1/audit` | `GET` | protected | Returns recent audit entries. Query: `limit`. |
 | `/api/v1/audit/stats` | `GET` | protected | Returns audit counts. |
 | `/api/v1/logs` | `GET` | protected | Returns recent request log rows. Query: `limit`. |
 
-Example login:
+On first run with an empty admin DB, `veilgate-admin` creates the user
+`admin` with a random one-time password and prints it once to the server log.
+Until that password is changed, every API route except `/api/v1/auth/me`,
+`/api/v1/auth/logout` and `/api/v1/auth/password` returns
+`403 PASSWORD_CHANGE_REQUIRED`, matching the UI.
+
+Example login and first password change:
 
 ```bash
 curl -i -c admin.cookies \
   -H 'Content-Type: application/json' \
-  -d '{"username":"admin","password":"veilgate"}' \
+  -d '{"username":"admin","password":"<one-time password from the log>"}' \
   http://127.0.0.1:8888/api/v1/auth/login
+
+curl -b admin.cookies -H 'Content-Type: application/json' \
+  -d '{"current_password":"<one-time password>","new_password":"<new password>"}' \
+  http://127.0.0.1:8888/api/v1/auth/password
 ```
+
+`GET /api/v1/config` and `GET /api/v1/config/raw` return `challenge.secret`,
+`metrics.api_key` and `telemetry.otlp.headers` values as
+`__VEILGATE_REDACTED__`. Sending that marker back unchanged keeps the value
+already on disk.
 
 Example status request:
 

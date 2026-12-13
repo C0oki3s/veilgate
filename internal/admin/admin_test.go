@@ -892,11 +892,28 @@ func TestAPI_ConfigRequiresAuth(t *testing.T) {
 		t.Errorf("expected 401 without auth, got %d", resp.StatusCode)
 	}
 
-	// Login, then fetch config → 200
+	// Login, then fetch config → 403 until the forced password change is done
 	req, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/v1/auth/login", strings.NewReader(`{"username":"admin","password":"test"}`))
 	req.Header.Set("Content-Type", "application/json")
 	resp2, _ := client.Do(req)
 	resp2.Body.Close()
+
+	locked, err := client.Get(ts.URL + "/api/v1/config")
+	if err != nil {
+		t.Fatalf("GET /api/v1/config before password change: %v", err)
+	}
+	if lb := readBody(t, locked); locked.StatusCode != http.StatusForbidden || !strings.Contains(lb, "PASSWORD_CHANGE_REQUIRED") {
+		t.Fatalf("expected 403 PASSWORD_CHANGE_REQUIRED before password change, got %d %q", locked.StatusCode, lb)
+	}
+	req, _ = http.NewRequest(http.MethodPost, ts.URL+"/api/v1/auth/password", strings.NewReader(`{"current_password":"test","new_password":"a-new-password"}`))
+	req.Header.Set("Content-Type", "application/json")
+	pc, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("POST /api/v1/auth/password: %v", err)
+	}
+	if pb := readBody(t, pc); pc.StatusCode != http.StatusOK {
+		t.Fatalf("password change via API: %d %q", pc.StatusCode, pb)
+	}
 
 	resp3, err := client.Get(ts.URL + "/api/v1/config")
 	if err != nil {

@@ -23,7 +23,7 @@ The admin binary accepts:
 | Flag | Default | Purpose |
 | --- | --- | --- |
 | `--config` | `veilgate.yaml` if present, otherwise `~/.veilgate/veilgate.yaml` | VeilGate config file to load and edit. |
-| `--addr` | `:8888` | HTTP listen address for the admin UI. |
+| `--addr` | `127.0.0.1:8888` | HTTP listen address for the admin UI. |
 | `--user` | empty | Optional username to seed or update in the admin DB. |
 | `--pass` | empty | Optional password for `--user`. |
 | `--db` | `<config-dir>/admin.db` | SQLite DB for admin users, sessions, reset tokens, and audit rows. Linux installs override this to `/var/lib/veilgate/admin.db`. |
@@ -40,7 +40,7 @@ The installed service stores admin state under `/var/lib/veilgate`: `admin.db`,
 
 ## Default Port
 
-- Manual binary default: `:8888`.
+- Manual binary default: `127.0.0.1:8888`.
 - Installer default: `127.0.0.1:8888`.
 - Systemd template: `deployments/systemd/veilgate-admin.service` uses
   `ADMIN_LISTEN_PLACEHOLDER`, replaced by the installer with the selected
@@ -83,7 +83,7 @@ http://localhost:8888
 | Page | Route | What it shows or does |
 | --- | --- | --- |
 | Sign in | `/login` | Authenticates the admin session. If auth is disabled, it redirects to `/dashboard`. |
-| Change password | `/account/password` | Changes the current password. First-run default credentials are forced through this page. |
+| Change password | `/account/password` | Changes the current password. The first-run one-time password (printed to the server log) is forced through this page. |
 | Forgot password | `/forgot-password` | Creates a reset token and prints the reset link to the server log. |
 | Reset password | `/reset-password?token=...` | Consumes a reset token and sets a new password. |
 | Dashboard | `/dashboard` | Shows mode, score thresholds, scoring window, rules directory health, audit stats, and 24-hour analytics. |

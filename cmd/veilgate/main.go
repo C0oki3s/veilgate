@@ -398,7 +398,13 @@ func main() {
 	fakeDataVal, _ := rules.LoadFakeData(cfg.RulesDir)
 	vulnVal, _ := rules.LoadVulnerabilities(cfg.RulesDir)
 	strategyVal, _ := rules.LoadInjectionStrategy(cfg.RulesDir)
-	challengeVal, _ := rules.LoadChallenge(cfg.RulesDir)
+	challengeVal, err := rules.LoadChallenge(cfg.RulesDir)
+	if err != nil {
+		// No (or an unusable) challenge.yaml must not take the site down:
+		// fall back to built-in defaults, like the other rule files do.
+		log.Warn().Err(err).Msg("load challenge rules failed; using built-in challenge defaults until challenge.yaml loads")
+		challengeVal = &rules.ChallengeRules{}
+	}
 	decoyPathsVal, _ := rules.LoadRouteManifest(cfg.RulesDir)
 	mlVal, err := rules.LoadML(cfg.RulesDir)
 	if err != nil {

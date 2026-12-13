@@ -3,6 +3,7 @@ package admin
 import (
 	"crypto/rand"
 	"database/sql"
+	"encoding/base64"
 	"encoding/hex"
 	"fmt"
 	"os"
@@ -145,6 +146,9 @@ func (d *AdminDB) ChangePassword(username, currentPlain, newPlain string) error 
 	}
 	if len(newPlain) < 8 {
 		return fmt.Errorf("new password must be at least 8 characters")
+	}
+	if newPlain == currentPlain {
+		return fmt.Errorf("new password must be different from the current one")
 	}
 	hash, err := bcrypt.GenerateFromPassword([]byte(newPlain), bcrypt.DefaultCost)
 	if err != nil {
@@ -289,4 +293,14 @@ func (d *AdminDB) AuditStatsDB() AuditStats {
 	d.db.QueryRow(`SELECT COUNT(*) FROM audit_log WHERE action = 'signals.save'`).Scan(&s.SignalSaves)       //nolint:errcheck
 	d.db.QueryRow(`SELECT COUNT(*) FROM audit_log WHERE action = 'openapi.import'`).Scan(&s.OpenAPISaves)    //nolint:errcheck
 	return s
+}
+
+// randomPassword returns a 20-character random password for the first-run
+// admin user (15 bytes of crypto/rand, hex-free URL-safe base64).
+func randomPassword() (string, error) {
+	b := make([]byte, 15)
+	if _, err := rand.Read(b); err != nil {
+		return "", fmt.Errorf("rand: %w", err)
+	}
+	return base64.RawURLEncoding.EncodeToString(b), nil
 }

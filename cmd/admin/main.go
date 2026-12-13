@@ -16,7 +16,7 @@ import (
 	"github.com/C0oki3s/veilgate/internal/admin"
 )
 
-const version = "v1.1.8"
+const version = "v1.1.9"
 
 func main() {
 	// Parse config path first so the data-file defaults can be derived from it.
@@ -36,7 +36,7 @@ func main() {
 
 	var (
 		configPath = flag.String("config", cfg, "path to veilgate.yaml")
-		addr       = flag.String("addr", ":8888", "admin UI listen address")
+		addr       = flag.String("addr", "127.0.0.1:8888", "admin UI listen address (loopback by default; expose it with care)")
 		user       = flag.String("user", "", "admin username — seeds DB on first run or updates password")
 		pass       = flag.String("pass", "", "admin password")
 		dbPath     = flag.String("db", defaultDataPath(cfg, "admin.db"), "SQLite database for users + audit log")

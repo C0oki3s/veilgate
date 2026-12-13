@@ -566,12 +566,31 @@ func LoadChallenge(dir string) (*ChallengeRules, error) {
 	if err != nil {
 		return nil, err
 	}
+	return ParseChallenge(raw)
+}
+
+// ParseChallenge parses and validates challenge.yaml content. The admin
+// dashboard uses it to refuse a bad save before it reaches the proxy.
+func ParseChallenge(raw []byte) (*ChallengeRules, error) {
 	var c ChallengeRules
 	if err := yaml.Unmarshal(raw, &c); err != nil {
 		return nil, fmt.Errorf("parse challenge.yaml: %w", err)
 	}
+	// The start page and verify endpoint are answered before scoring and
+	// never reach the upstream, so they must stay inside VeilGate's own
+	// /_g/ namespace. Anything else would let a rule file take over a real
+	// route of the protected site.
+	for field, p := range map[string]string{"start_path": c.StartPath, "verify_path": c.VerifyPath} {
+		if p != "" && !strings.HasPrefix(p, ChallengePathPrefix) {
+			return nil, fmt.Errorf("challenge.yaml: %s %q must start with %q", field, p, ChallengePathPrefix)
+		}
+	}
 	return &c, nil
 }
+
+// ChallengePathPrefix is the URL namespace reserved for VeilGate's own
+// challenge endpoints.
+const ChallengePathPrefix = "/_g/"
 
 // LoadML reads ml.yaml from dir.
 func LoadML(dir string) (*ML, error) {

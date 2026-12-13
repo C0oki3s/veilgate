@@ -52,6 +52,8 @@ package telemetry
 import (
 	"regexp"
 	"strings"
+	"sync"
+	"unicode/utf8"
 )
 
 // ── Path normalisation ────────────────────────────────────────────────────────
@@ -70,6 +72,11 @@ func NormalizePath(path string) string {
 	if path == "" || path == "/" {
 		return "/"
 	}
+	// Label values must be valid UTF-8 (Prometheus panics otherwise), and
+	// the path is attacker-controlled: replace invalid bytes first.
+	if !utf8.ValidString(path) {
+		path = strings.ToValidUTF8(path, "\uFFFD")
+	}
 	parts := strings.Split(strings.TrimPrefix(path, "/"), "/")
 	if len(parts) > maxPathBucketSegments {
 		parts = parts[:maxPathBucketSegments]
@@ -87,6 +94,44 @@ func NormalizePath(path string) string {
 		}
 	}
 	return "/" + strings.Join(out, "/")
+}
+
+// MaxEndpointBuckets caps how many distinct path buckets the endpoint
+// metrics will track. Paths are client-controlled, so without a cap every
+// new path would create new time series and grow memory without bound.
+// Once the cap is reached, unseen buckets are reported as OtherBucket.
+const MaxEndpointBuckets = 1000
+
+// OtherBucket is the path_bucket label used once MaxEndpointBuckets is hit.
+const OtherBucket = "{other}"
+
+var bucketSet = struct {
+	sync.Mutex
+	seen map[string]struct{}
+}{seen: make(map[string]struct{})}
+
+// EndpointBucket returns the bounded path_bucket label for path: the
+// NormalizePath result while fewer than MaxEndpointBuckets distinct buckets
+// have been seen, otherwise OtherBucket for any new bucket.
+func EndpointBucket(path string) string {
+	b := NormalizePath(path)
+	bucketSet.Lock()
+	defer bucketSet.Unlock()
+	if _, ok := bucketSet.seen[b]; ok {
+		return b
+	}
+	if len(bucketSet.seen) >= MaxEndpointBuckets {
+		return OtherBucket
+	}
+	bucketSet.seen[b] = struct{}{}
+	return b
+}
+
+// resetEndpointBuckets clears the bucket set (tests only).
+func resetEndpointBuckets() {
+	bucketSet.Lock()
+	bucketSet.seen = make(map[string]struct{})
+	bucketSet.Unlock()
 }
 
 // ── Attack family classification ─────────────────────────────────────────────
@@ -214,13 +259,16 @@ func ScoreTier(total int) string {
 //   - EndpointSignalTotal once per signal in signalNames
 //   - EndpointAttackFamilyTotal once per distinct attack family fired
 func ObserveEndpoint(path, method, decision string, score int, signalNames []string) {
-	bucket := NormalizePath(path)
+	bucket := EndpointBucket(path)
 
 	// Normalise method — cap to 10 chars to prevent label abuse from
 	// malformed HTTP methods sent by scanners.
 	m := method
 	if len(m) > 10 {
 		m = m[:10]
+	}
+	if !utf8.ValidString(m) {
+		m = strings.ToValidUTF8(m, "\uFFFD")
 	}
 
 	EndpointRequestTotal.WithLabelValues(bucket, m, decision).Inc()

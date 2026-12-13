@@ -166,7 +166,7 @@ func (h *Handler) DescribeChallenge() ChallengeDescriptor {
 	if h == nil || h.rules == nil {
 		return ChallengeDescriptor{}
 	}
-	cr := h.rules.Load()
+	cr := h.loadRules()
 	return ChallengeDescriptor{
 		VerifyPath:  cr.VerifyPath,
 		StartPath:   h.StartPath(),
@@ -175,13 +175,25 @@ func (h *Handler) DescribeChallenge() ChallengeDescriptor {
 	}
 }
 
+// loadRules returns the current challenge rules, or empty built-in defaults
+// when no rules are loaded, so a missing challenge.yaml can never cause a
+// nil dereference on the request path.
+func (h *Handler) loadRules() *rules.ChallengeRules {
+	if h.rules != nil {
+		if cr := h.rules.Load(); cr != nil {
+			return cr
+		}
+	}
+	return &rules.ChallengeRules{}
+}
+
 // StartPath returns the configured start-page path, defaulting to
 // "/_g/start" when not set in rules.
 func (h *Handler) StartPath() string {
-	if h == nil || h.rules == nil {
+	if h == nil {
 		return "/_g/start"
 	}
-	if p := h.rules.Load().StartPath; p != "" {
+	if p := h.loadRules().StartPath; p != "" {
 		return p
 	}
 	return "/_g/start"
@@ -198,7 +210,7 @@ func (h *Handler) StartPath() string {
 // absent the target defaults to "*" — acceptable because the PoW token
 // is not a long-lived secret and expires quickly.
 func (h *Handler) ServeStart(w http.ResponseWriter, r *http.Request) {
-	cr := h.rules.Load()
+	cr := h.loadRules()
 
 	nonce, err := newChallengeNonce()
 	if err != nil {
@@ -272,7 +284,7 @@ func (h *Handler) ServeStart(w http.ResponseWriter, r *http.Request) {
 // cookies — can still authenticate by reading the token from the
 // verify response body and attaching it on every API call.
 func (h *Handler) Passed(r *http.Request) bool {
-	cr := h.rules.Load()
+	cr := h.loadRules()
 	// Try cookie first (historical, same-origin path).
 	if c, err := r.Cookie(cr.CookieName); err == nil {
 		if h.validToken(c.Value, cr) {
@@ -322,7 +334,7 @@ func (h *Handler) sign(payload string) string {
 
 // ServeHTTP handles two cases: showing the challenge, and verifying a solution.
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	cr := h.rules.Load()
+	cr := h.loadRules()
 	if r.URL.Path == cr.VerifyPath && r.Method == "POST" {
 		h.verify(w, r, cr)
 		return

@@ -246,7 +246,7 @@ func (s *OTelSink) onRequest(e RequestEvent) {
 	}
 
 	// Endpoint correlation — mirrors ObserveEndpoint on the Prometheus side.
-	bucket := NormalizePath(e.Path)
+	bucket := EndpointBucket(e.Path)
 	meth := e.Method
 	if len(meth) > 10 {
 		meth = meth[:10]

@@ -26,7 +26,7 @@ Manual installed start:
   --addr 127.0.0.1:8888
 ```
 
-The binary default is `:8888`. The installer default is `127.0.0.1:8888`, which
+The binary default and the installer default are both `127.0.0.1:8888`, which
 keeps the dashboard private to the host.
 
 On a remote server, tunnel the private listener:

@@ -14,8 +14,11 @@ import (
 	"strings"
 	"time"
 
+	"gopkg.in/yaml.v3"
+
 	"github.com/C0oki3s/veilgate/internal/config"
 	"github.com/C0oki3s/veilgate/internal/persist"
+	"github.com/C0oki3s/veilgate/internal/rules"
 )
 
 // AdminConfig holds everything New() needs.
@@ -42,7 +45,7 @@ type Server struct {
 	version        string
 	startedAt      time.Time
 	configPending  bool // true after config saved — VeilGate proxy needs restart
-	defaultCreds   bool // true when auto-seeded default admin/veilgate was used
+	defaultCreds   bool // true when the first-run admin user was seeded with a random one-time password
 	db             *AdminDB
 	templates      map[string]*template.Template
 	mux            *http.ServeMux
@@ -93,10 +96,15 @@ func New(adminCfg AdminConfig) (*Server, error) {
 				log.Printf("admin: upsert user: %v", err)
 			}
 		} else if !db.HasUsers() {
-			// Empty DB: auto-seed default credentials and require a reset.
-			if err := db.UpsertUser("admin", "veilgate", true); err == nil {
+			// Empty DB: seed "admin" with a random one-time password and
+			// require a reset. The password is printed to the server log once
+			// (the same channel used for password-reset links), so nobody can
+			// sign in with a well-known default.
+			if pw, err := randomPassword(); err != nil {
+				log.Printf("admin: could not generate first-run password: %v", err)
+			} else if err := db.UpsertUser("admin", pw, true); err == nil {
 				s.defaultCreds = true
-				log.Printf("admin: ⚠  seeded default credentials admin/veilgate — user will be required to change password on first login")
+				log.Printf("admin: 🔑 FIRST RUN — created user %q with one-time password %q. Sign in and choose a new password; the admin UI and API stay locked until you do.", "admin", pw)
 			}
 		}
 		if db.HasUsers() {
@@ -336,7 +344,7 @@ type PageData struct {
 	Flash         *Flash
 	AuthEnabled   bool
 	ConfigPending bool // proxy needs restart to apply config changes
-	DefaultCreds  bool // auto-seeded admin/veilgate — show change-password nudge
+	DefaultCreds  bool // first-run one-time password still active — show where to find it
 	Data          any
 }
 
@@ -366,7 +374,7 @@ func (s *Server) render(w http.ResponseWriter, r *http.Request, page string, dat
 	data.ConfigPath = s.configPath
 	data.AuthEnabled = s.auth != nil
 	data.ConfigPending = s.configPending
-	data.DefaultCreds = s.defaultCreds
+	data.DefaultCreds = s.defaultCreds && s.db != nil && s.db.MustChange("admin")
 	if s.cfg != nil {
 		data.RulesDir = s.cfg.RulesDir
 	}
@@ -420,6 +428,20 @@ func (s *Server) writeRuleFile(name, content string) error {
 	name = filepath.Clean(name)
 	if strings.Contains(name, "..") {
 		return fmt.Errorf("invalid path")
+	}
+	// Rule files are YAML; refuse anything else and refuse content that
+	// would not parse, so a save can't leave the proxy with a broken rule.
+	if ext := strings.ToLower(filepath.Ext(name)); ext != ".yaml" && ext != ".yml" {
+		return fmt.Errorf("rule files must end in .yaml or .yml")
+	}
+	var probe yaml.Node
+	if err := yaml.Unmarshal([]byte(content), &probe); err != nil {
+		return fmt.Errorf("invalid YAML: %w", err)
+	}
+	if filepath.Base(name) == "challenge.yaml" {
+		if _, err := rules.ParseChallenge([]byte(content)); err != nil {
+			return err
+		}
 	}
 	path := filepath.Join(s.rulesDir(), name)
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {

@@ -7,6 +7,7 @@ package admin
 // Errors: {"error": "...", "code": "ERR_CODE"} with appropriate HTTP status.
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -36,6 +37,7 @@ func (s *Server) registerAPI() {
 	// Protected
 	api("POST", "/api/v1/auth/logout", s.apiLogout)
 	api("GET", "/api/v1/auth/me", s.apiMe)
+	api("POST", "/api/v1/auth/password", s.apiChangePassword)
 
 	api("GET", "/api/v1/status", s.apiStatus)
 
@@ -69,12 +71,35 @@ func (s *Server) apiAuth(next http.HandlerFunc) http.HandlerFunc {
 			next(w, r)
 			return
 		}
-		if s.auth != nil && !s.auth.Check(r) {
+		if s.auth == nil {
+			next(w, r)
+			return
+		}
+		if !s.auth.Check(r) {
 			apiErr(w, "authentication required", "UNAUTHENTICATED", http.StatusUnauthorized)
+			return
+		}
+		username := s.auth.Username(r)
+		r = r.WithContext(context.WithValue(r.Context(), ctxKeyUser{}, username))
+		// Force-reset gate — same rule the UI applies in protect(): until the
+		// user changes the seeded/flag-provided password, only the routes
+		// needed to change it are reachable.
+		if s.db != nil && s.db.MustChange(username) && !apiAllowedWhileMustChange(path) {
+			apiErr(w, "password change required: POST /api/v1/auth/password", "PASSWORD_CHANGE_REQUIRED", http.StatusForbidden)
 			return
 		}
 		next(w, r)
 	}
+}
+
+// apiAllowedWhileMustChange lists the API routes a user may call while their
+// account is flagged must_change.
+func apiAllowedWhileMustChange(path string) bool {
+	switch path {
+	case "/api/v1/auth/me", "/api/v1/auth/logout", "/api/v1/auth/password":
+		return true
+	}
+	return false
 }
 
 // ── Health ─────────────────────────────────────────────────────────────────
@@ -135,7 +160,33 @@ func (s *Server) apiMe(w http.ResponseWriter, r *http.Request) {
 	apiJSON(w, http.StatusOK, map[string]any{
 		"username":     user,
 		"auth_enabled": s.auth != nil,
+		"must_change":  s.db != nil && s.auth != nil && s.db.MustChange(user),
 	})
+}
+
+// apiChangePassword lets API clients change their own password (and clear
+// the must_change flag) without going through the HTML form.
+func (s *Server) apiChangePassword(w http.ResponseWriter, r *http.Request) {
+	if s.auth == nil || s.db == nil {
+		apiErr(w, "password changes need the admin database", "AUTH_DISABLED", http.StatusServiceUnavailable)
+		return
+	}
+	var body struct {
+		CurrentPassword string `json:"current_password"`
+		NewPassword     string `json:"new_password"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		apiErr(w, "invalid JSON body", "BAD_REQUEST", http.StatusBadRequest)
+		return
+	}
+	user := requestUser(r)
+	if err := s.db.ChangePassword(user, body.CurrentPassword, body.NewPassword); err != nil {
+		s.logAudit(r, "account.password_change", "api: "+err.Error(), false)
+		apiErr(w, err.Error(), "BAD_REQUEST", http.StatusBadRequest)
+		return
+	}
+	s.logAudit(r, "account.password_change", "user changed password via API: "+user, true)
+	apiJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 // ── Status ─────────────────────────────────────────────────────────────────
@@ -158,7 +209,7 @@ func (s *Server) apiStatus(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) apiConfigGet(w http.ResponseWriter, r *http.Request) {
 	apiJSON(w, http.StatusOK, map[string]any{
-		"config":          s.cfg,
+		"config":          redactedConfig(s.cfg),
 		"pending_restart": s.configPending,
 	})
 }
@@ -243,7 +294,8 @@ func (s *Server) apiConfigPut(w http.ResponseWriter, r *http.Request) {
 	}
 
 	addStr := func(path []string, obj map[string]any, key string) {
-		if v, ok := str(obj, key); ok {
+		// A redacted secret sent back unchanged means "keep what's there".
+		if v, ok := str(obj, key); ok && v != redactedMarker {
 			patches = append(patches, PatchString(path, v))
 		}
 	}
@@ -343,6 +395,11 @@ func (s *Server) apiConfigPut(w http.ResponseWriter, r *http.Request) {
 			addStr([]string{"telemetry", "otlp", "endpoint"}, otlp, "endpoint")
 			addBool([]string{"telemetry", "otlp", "insecure"}, otlp, "insecure")
 			if m, ok := strMap(otlp, "headers"); ok {
+				for k, v := range m {
+					if v == redactedMarker {
+						m[k] = s.cfg.Telemetry.OTLP.Headers[k]
+					}
+				}
 				patches = append(patches, PatchKVMap([]string{"telemetry", "otlp", "headers"}, m))
 			}
 		}
@@ -411,8 +468,13 @@ func (s *Server) apiConfigRawGet(w http.ResponseWriter, r *http.Request) {
 		apiErr(w, "read error: "+err.Error(), "READ_ERROR", http.StatusInternalServerError)
 		return
 	}
+	content, err := redactRawConfig(string(raw))
+	if err != nil {
+		apiErr(w, "config could not be redacted for display: "+err.Error(), "REDACT_ERROR", http.StatusConflict)
+		return
+	}
 	apiJSON(w, http.StatusOK, map[string]any{
-		"content":         string(raw),
+		"content":         content,
 		"pending_restart": s.configPending,
 	})
 }
@@ -428,6 +490,20 @@ func (s *Server) apiConfigRawPut(w http.ResponseWriter, r *http.Request) {
 	if body.Content == "" {
 		apiErr(w, "content is required", "BAD_REQUEST", http.StatusBadRequest)
 		return
+	}
+	// Put back any secret the client received redacted and left untouched.
+	if strings.Contains(body.Content, redactedMarker) {
+		current, err := os.ReadFile(s.configPath)
+		if err != nil {
+			apiErr(w, "read config: "+err.Error(), "READ_ERROR", http.StatusInternalServerError)
+			return
+		}
+		restored, err := restoreRedactedConfig(body.Content, string(current))
+		if err != nil {
+			apiErr(w, err.Error(), "BAD_REQUEST", http.StatusBadRequest)
+			return
+		}
+		body.Content = restored
 	}
 	if err := s.writeConfigFile(body.Content); err != nil {
 		s.logAudit(r, "settings.save", "api PUT /config/raw failed: "+err.Error(), false)

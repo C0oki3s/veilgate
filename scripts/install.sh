@@ -51,7 +51,7 @@ Flags:
 Examples:
   sudo bash install.sh --upstream http://localhost:3000
   sudo bash install.sh --upstream http://localhost:3000 --listen :443 --no-rules
-  sudo bash install.sh --upstream http://localhost:3000 --admin-listen 0.0.0.0:8888
+  sudo bash install.sh --upstream http://localhost:3000 --admin-listen 127.0.0.1:8888   # reach it over an SSH tunnel
 EOF
 }
 
