@@ -222,6 +222,29 @@ The top-level [tests](tests) folder contains black-box integration tests.
 Package-private unit tests live next to their packages because they verify
 unexported detector, TLS fingerprint, tarpit, and ML helpers.
 
+## Contributors
+
+Thanks to everyone who has built, tested and secured VeilGate. Details are in
+[CONTRIBUTORS.md](CONTRIBUTORS.md); security reports are credited in
+[BUGS.md](BUGS.md).
+
+<table>
+  <tr>
+    <td align="center" valign="top" width="140">
+      <a href="https://github.com/C0oki3s"><img src="https://github.com/C0oki3s.png?size=100" width="80" height="80" alt="C0oki3s"/><br/><sub><b>C0oki3s</b></sub></a><br/>
+      <sub>Maintainer · code</sub>
+    </td>
+    <td align="center" valign="top" width="140">
+      <a href="https://github.com/deffer-Func"><img src="https://github.com/deffer-Func.png?size=100" width="80" height="80" alt="deffer-Func"/><br/><sub><b>deffer-Func</b></sub></a><br/>
+      <sub>Code</sub>
+    </td>
+    <td align="center" valign="top" width="140">
+      <a href="https://github.com/kta1kri"><img src="https://github.com/kta1kri.png?size=100" width="80" height="80" alt="kta1kri"/><br/><sub><b>kta1kri</b></sub></a><br/>
+      <sub>Security research</sub>
+    </td>
+  </tr>
+</table>
+
 ## License
 
 Apache-2.0. See [LICENSE](LICENSE).

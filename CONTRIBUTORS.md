@@ -17,4 +17,9 @@ report are in [BUGS.md](BUGS.md).
 
 ## Code contributors
 
-See the repository's contributor graph on GitHub.
+- [@C0oki3s](https://github.com/C0oki3s)
+- [@deffer-Func](https://github.com/deffer-Func)
+
+The full history is in the repository's
+[contributor graph](https://github.com/C0oki3s/veilgate/graphs/contributors).
+New contributors are added here and to the Contributors section of the README.
