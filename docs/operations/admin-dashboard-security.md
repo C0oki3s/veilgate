@@ -28,7 +28,7 @@ access layer sits in front of it.
 | No public admin port | Bind to localhost or a private interface; block internet ingress in NSG/security group/firewall. |
 | Strong operator identity | Use Tailscale, corporate VPN, SSO proxy, or bastion authentication before the dashboard login. |
 | Least privilege network access | Allow only operator devices or VPN CIDRs to reach TCP 8888. |
-| Credential safety | Change the seeded `admin` / `veilgate` password immediately; rotate after incidents. |
+| Credential safety | Change the one-time `admin` password from the first-run log immediately; rotate after incidents. |
 | Auditability | Keep `/audit`, `/var/lib/veilgate/admin-audit.log`, and systemd journal logs. |
 | Blast-radius reduction | Keep config, DB, audit, and rule paths owned by the service account with narrow write access. |
 
@@ -229,7 +229,7 @@ The admin app adds these controls:
 | Control | Behavior |
 | --- | --- |
 | Login sessions | DB-backed users and sessions when `admin.db` is available. |
-| Forced first password change | Seeded `admin` / `veilgate` account is marked `must_change`. |
+| Forced first password change | Seeded `admin` account gets a random one-time password and is marked `must_change`; the API refuses other calls until it is changed. |
 | Audit log | Login attempts, settings saves, rule edits, signal edits, OpenAPI imports, and decoy changes are logged. |
 | Security headers | CSP, `X-Content-Type-Options`, `X-Frame-Options`, and `Referrer-Policy`. |
 | Decoy catch-all | Unknown scanner paths receive fake or generic responses instead of revealing app routes. |

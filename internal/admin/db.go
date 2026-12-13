@@ -161,6 +161,50 @@ func (d *AdminDB) ChangePassword(username, currentPlain, newPlain string) error 
 	return err
 }
 
+// legacyDefaultPassword is the fixed first-run password that 1.1.6–1.1.8
+// seeded into new databases. It is only used to detect and rotate it.
+const legacyDefaultPassword = "veilgate"
+
+// RotatedUser is a user whose well-known password was replaced.
+type RotatedUser struct {
+	Username string
+	Password string
+}
+
+// RotateWellKnownPasswords replaces the password of every user that still
+// has to change it and whose password equals known, with a fresh random
+// one-time password (must_change stays set). It returns the users it changed
+// so the caller can print the new passwords once.
+func (d *AdminDB) RotateWellKnownPasswords(known string) []RotatedUser {
+	rows, err := d.db.Query(`SELECT username FROM users WHERE must_change = 1`)
+	if err != nil {
+		return nil
+	}
+	var names []string
+	for rows.Next() {
+		var u string
+		if rows.Scan(&u) == nil {
+			names = append(names, u)
+		}
+	}
+	rows.Close()
+	var out []RotatedUser
+	for _, u := range names {
+		if !d.CheckPassword(u, known) {
+			continue
+		}
+		pw, err := randomPassword()
+		if err != nil {
+			continue
+		}
+		if err := d.UpsertUser(u, pw, true); err != nil {
+			continue
+		}
+		out = append(out, RotatedUser{Username: u, Password: pw})
+	}
+	return out
+}
+
 // ── Password-reset tokens ──────────────────────────────────────────────────
 
 const resetTokenTTL = 1 * time.Hour

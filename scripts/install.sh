@@ -629,8 +629,10 @@ step "6/7  Installing proxy systemd service…"
 if [[ "$NO_SERVICE" == false ]] && command -v systemctl &>/dev/null; then
   write_service
   systemctl daemon-reload
-  systemctl enable --now veilgate
-  info "veilgate.service enabled and started."
+  systemctl enable veilgate
+  # restart (not just start) so an upgrade picks up the new binary
+  systemctl restart veilgate
+  info "veilgate.service enabled and (re)started."
 else
   warn "Skipping proxy systemd service (--no-service or systemctl not found)."
   info "Start manually: ${INSTALL_DIR}/${BINARY} -config ${CONFIG_DIR}/veilgate.yaml"
@@ -640,12 +642,32 @@ step "7/7  Installing admin UI systemd service…"
 if [[ "$NO_ADMIN" == false ]] && [[ "$NO_SERVICE" == false ]] && command -v systemctl &>/dev/null; then
   write_admin_service
   systemctl daemon-reload
-  systemctl enable --now veilgate-admin
-  info "veilgate-admin.service enabled and started."
+  systemctl enable veilgate-admin
+  ADMIN_STARTED_AT="$(date '+%Y-%m-%d %H:%M:%S')"
+  systemctl restart veilgate-admin
+  info "veilgate-admin.service enabled and (re)started."
 elif [[ "$NO_ADMIN" == false ]]; then
   warn "Skipping admin systemd service (--no-service or systemctl not found)."
   info "Start manually: ${INSTALL_DIR}/${ADMIN_BINARY} --config ${CONFIG_DIR}/veilgate.yaml --db ${DATA_DIR}/admin.db --audit-log ${DATA_DIR}/admin-audit.log --addr ${ADMIN_LISTEN}"
 fi
+
+# admin_one_time_password prints the one-time admin password that
+# veilgate-admin logged on this start (first run, or an upgrade that rotated
+# the old default password). Prints nothing if none was logged.
+admin_one_time_password() {
+  [[ -n "${ADMIN_STARTED_AT:-}" ]] && command -v journalctl &>/dev/null || return 0
+  local i line
+  for i in 1 2 3 4 5 6 7 8 9 10; do
+    line="$(journalctl -u veilgate-admin --since "$ADMIN_STARTED_AT" --no-pager -o cat 2>/dev/null \
+      | grep -o 'one-time password "[^"]*"' | tail -n1)"
+    if [[ -n "$line" ]]; then
+      line="${line#one-time password \"}"
+      echo "${line%\"}"
+      return 0
+    fi
+    sleep 0.5
+  done
+}
 
 INSTALLED_VERSION="$("${INSTALL_DIR}/${BINARY}" -version 2>/dev/null || echo "$VERSION")"
 echo ""
@@ -660,8 +682,15 @@ echo -e "    Metrics:  http://${METRICS_LISTEN}/metrics"
 echo ""
 if [[ "$NO_ADMIN" == false ]]; then
   echo -e "  ${BOLD}Admin Dashboard${RESET}   ${CYAN}http://${ADMIN_LISTEN}${RESET}"
-  echo -e "    Username: ${BOLD}admin${RESET}"
-  echo -e "    Password: ${BOLD}veilgate${RESET}  ${YELLOW}← you will be prompted to change on first login${RESET}"
+  ADMIN_OTP="$(admin_one_time_password)"
+  if [[ -n "$ADMIN_OTP" ]]; then
+    echo -e "    Username: ${BOLD}admin${RESET}"
+    echo -e "    Password: ${BOLD}${ADMIN_OTP}${RESET}  ${YELLOW}← one-time password; you must change it on first login${RESET}"
+  else
+    echo -e "    Login:    existing admin users are unchanged. On a new install, the one-time"
+    echo -e "              password for ${BOLD}admin${RESET} is in the log:"
+    echo -e "              ${CYAN}journalctl -u veilgate-admin | grep 'one-time password'${RESET}"
+  fi
   echo -e "    Logs:     journalctl -u veilgate-admin -f"
   echo ""
   if [[ "$ADMIN_LISTEN" == "127.0.0.1:"* ]]; then

@@ -11,7 +11,7 @@ Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Security
 
-- **VG-2026-001 (Critical / High):** the admin REST API now enforces the
+- **VG-2026-001 (High):** the admin REST API now enforces the
   same forced password change as the UI. A fresh admin DB gets a random
   one-time password printed once to the server log instead of a well-known
   default. New `POST /api/v1/auth/password`. Secrets (`challenge.secret`,

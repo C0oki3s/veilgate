@@ -141,6 +141,24 @@ docker run -d --name veilgate \
   ghcr.io/c0oki3s/veilgate:latest -config /etc/veilgate/veilgate.yaml
 ```
 
+### Admin dashboard in the image
+
+Since 1.1.9 the image also ships `/veilgate-admin`. It is not started by
+default. Run it as a second container from the same image; it binds
+`127.0.0.1:8888` unless you pass `--addr`, and prints a one-time password for
+`admin` to its log on first run:
+
+```bash
+docker run -d --name veilgate-admin \
+  --network host \
+  -v /etc/veilgate/veilgate.yaml:/etc/veilgate/veilgate.yaml \
+  -v /var/lib/veilgate:/var/lib/veilgate \
+  --entrypoint /veilgate-admin \
+  ghcr.io/c0oki3s/veilgate:latest \
+  --config /etc/veilgate/veilgate.yaml --db /var/lib/veilgate/admin.db
+docker logs veilgate-admin 2>&1 | grep 'one-time password'
+```
+
 ### Volume mount summary
 
 | Host path | Container path | Flags | Why |

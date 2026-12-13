@@ -65,13 +65,67 @@ jobs:
       - name: Run vet
         run: go vet ./...
 
-      - name: Build binary
-        run: go build -o veilgate ./cmd/veilgate
+      - name: Build binaries
+        run: |
+          go build -o veilgate ./cmd/veilgate
+          go build -o veilgate-admin ./cmd/admin
+          ./veilgate-admin --version
+
+      - name: Check install.sh
+        run: bash scripts/test-install.sh
+
+  packaging:
+    name: Release packaging and Docker image
+    runs-on: ubuntu-latest
+    needs: test
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Check GoReleaser config
+        uses: goreleaser/goreleaser-action@v6
+        with:
+          version: "~> v2"
+          args: check
+
+      - name: Build release archives (snapshot)
+        uses: goreleaser/goreleaser-action@v6
+        with:
+          version: "~> v2"
+          args: release --snapshot --clean --skip=publish
+
+      - name: Check archives
+        run: |
+          set -euo pipefail
+          for name in veilgate veilgate-admin; do
+            ls dist/${name}_*_linux_amd64.tar.gz
+          done
+          mkdir -p /tmp/pkg
+          tar -xzf dist/veilgate-admin_*_linux_amd64.tar.gz -C /tmp/pkg
+          tar -xzf dist/veilgate_*_linux_amd64.tar.gz -C /tmp/pkg
+          /tmp/pkg/veilgate -version
+          /tmp/pkg/veilgate-admin --version
+          test -f /tmp/pkg/configs/veilgate.yaml
+
+      - name: Build and smoke-test Docker image
+        run: |
+          set -euo pipefail
+          docker build --build-arg VERSION=v0.0.0-ci -t veilgate:ci .
+          test "$(docker run --rm veilgate:ci -version)" = "v0.0.0-ci"
+          test "$(docker run --rm --entrypoint /veilgate-admin veilgate:ci --version)" = "v0.0.0-ci"
 
   docker:
     name: Docker Build and Publish
     runs-on: ubuntu-latest
-    needs: test
+    needs: [test, packaging]
 
     steps:
       - name: Checkout
@@ -109,5 +163,7 @@ jobs:
           context: .
           file: Dockerfile
           push: ${{ github.event_name != 'pull_request' }}
+          build-args: |
+            VERSION=${{ github.ref_name }}-${{ github.sha }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}

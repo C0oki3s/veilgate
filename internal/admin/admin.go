@@ -107,6 +107,13 @@ func New(adminCfg AdminConfig) (*Server, error) {
 				log.Printf("admin: 🔑 FIRST RUN — created user %q with one-time password %q. Sign in and choose a new password; the admin UI and API stay locked until you do.", "admin", pw)
 			}
 		}
+		// Upgrade path: databases seeded by 1.1.6–1.1.8 may still hold the
+		// well-known first-run password. Rotate it to a one-time random one
+		// so the known default can't be used to claim the account.
+		for _, u := range db.RotateWellKnownPasswords(legacyDefaultPassword) {
+			s.defaultCreds = true
+			log.Printf("admin: 🔑 UPGRADE — user %q still had the old default password; replaced it with one-time password %q. Sign in and choose a new password; the admin UI and API stay locked until you do.", u.Username, u.Password)
+		}
 		if db.HasUsers() {
 			s.auth = NewAuthDB(db)
 		}

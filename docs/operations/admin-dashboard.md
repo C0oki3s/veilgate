@@ -187,10 +187,11 @@ Common causes:
 
 ### Cannot Sign In
 
-If this is first run, try the seeded credentials:
+If this is first run, sign in as `admin` with the one-time password that the
+admin printed to its log:
 
-```text
-admin / veilgate
+```bash
+journalctl -u veilgate-admin | grep 'one-time password'
 ```
 
 If the password was changed and lost, start the admin once with explicit

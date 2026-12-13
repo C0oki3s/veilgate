@@ -45,8 +45,10 @@ Manual binary default:
 2. `admin.New` loads the YAML config through `internal/config`.
 3. If no config is readable, the server continues with an empty config so the UI
    can still render enough to diagnose the path.
-4. The admin DB opens. If there are no users, `admin` / `veilgate` is inserted
-   and marked `must_change`.
+4. The admin DB opens. If there are no users, `admin` is inserted with a random
+   one-time password (printed once to the log) and marked `must_change`. Any
+   `must_change` user still holding the pre-1.1.9 default password is given a
+   new one-time password the same way.
 5. `decoys.yaml` is loaded beside the DB. Missing or invalid decoy config falls
    back to the built-in default decoy set and writes a new file.
 6. The audit logger is opened with SQLite as primary storage and JSONL as backup.
@@ -164,7 +166,8 @@ curl -b admin.cookies http://127.0.0.1:8888/api/v1/config/raw
 ## Auth Behavior
 
 If a DB opens successfully and has users, DB-backed auth is enabled. If the DB is
-empty, the server seeds `admin` / `veilgate` with `must_change=true`.
+empty, the server seeds `admin` with a random one-time password, logged once,
+and `must_change=true`.
 
 If the DB cannot open but `--user` and `--pass` are provided, the server falls
 back to flag-based auth. If no auth source is available, auth is disabled and

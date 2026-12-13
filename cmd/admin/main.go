@@ -16,9 +16,18 @@ import (
 	"github.com/C0oki3s/veilgate/internal/admin"
 )
 
-const version = "v1.1.9"
+// version is set at release time with -ldflags "-X main.version=..."; this is the fallback.
+var version = "v1.1.9"
 
 func main() {
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "-version", "--version", "version":
+			fmt.Println(version)
+			return
+		}
+	}
+
 	// Parse config path first so the data-file defaults can be derived from it.
 	cfg := defaultConfig()
 	for i, arg := range os.Args[1:] {

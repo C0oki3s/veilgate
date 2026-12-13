@@ -11,7 +11,7 @@ Times are UTC.
 
 | ID | Title | Type | Severity | Affected | Reported | Triaged | Fixed | Released in | Status | Reporter |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| [VG-2026-001](#vg-2026-001) | Admin REST API ignored the forced first-login password change | Vulnerability | **Critical** (network-reachable admin) / High (loopback) | 1.1.6 – 1.1.8 | 2026-12-12 07:48 | 2026-12-13 12:03 | 2026-12-13 | 1.1.9 | Released | [kta1kri](https://github.com/kta1kri) |
+| [VG-2026-001](#vg-2026-001) | Admin REST API ignored the forced first-login password change | Vulnerability | **High** | 1.1.6 – 1.1.8 | 2026-12-12 07:48 | 2026-12-13 12:03 | 2026-12-13 | 1.1.9 | Released | [kta1kri](https://github.com/kta1kri) |
 | [VG-2026-002](#vg-2026-002) | Proxy dropped every request when `challenge.yaml` was missing | Bug (availability) | Low | 1.0.0 – 1.1.8 | 2026-12-12 07:48 | 2026-12-13 12:03 | 2026-12-13 | 1.1.9 | Released | [kta1kri](https://github.com/kta1kri) |
 | [VG-2026-003](#vg-2026-003) | Request path with invalid UTF-8 crashed the request handler | Vulnerability | Low | 1.1.4 – 1.1.8 | 2026-12-12 07:48 | 2026-12-13 12:03 | 2026-12-13 | 1.1.9 | Released | [kta1kri](https://github.com/kta1kri) |
 | [VG-2026-004](#vg-2026-004) | Unbounded metrics label growth from request paths | Vulnerability | Medium | 1.1.4 – 1.1.8 | 2026-12-13 12:03 | 2026-12-13 12:03 | 2026-12-13 | 1.1.9 | Released | Found by the maintainer while triaging VG-2026-003 |
@@ -52,10 +52,10 @@ Severity follows CVSS 3.1 base scores, adjusted for how VeilGate is deployed.
 
 **Admin REST API ignored the forced first-login password change**
 
-- **Type:** Vulnerability · **Severity:** Critical when the admin port is
-  reachable over the network (CVSS 3.1 10.0,
-  `AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:N`); High on the loopback default
-  (8.9, `AV:L`).
+- **Type:** Vulnerability · **Severity:** High (CVSS 3.1 7.7,
+  `AV:L/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N`), rated for the installer's default of
+  binding the admin UI to loopback. An admin port reachable from other hosts
+  raises the impact, so keep it on loopback or behind an authenticated proxy.
 - **Affected:** 1.1.6 – 1.1.8 (`veilgate-admin`). **Fixed in:** 1.1.9.
 - **Reported:** 2026-12-12 07:48 · **Triaged:** 2026-12-13 12:03 ·
   **Fixed:** 2026-12-13 · **Status:** Released in 1.1.9 (2026-12-13).

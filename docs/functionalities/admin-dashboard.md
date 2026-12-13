@@ -67,8 +67,10 @@ http://localhost:8888
    render.
 3. The admin DB opens at `<config-dir>/admin.db` unless `--db` is provided.
    The Linux service provides `--db /var/lib/veilgate/admin.db`.
-   If the DB has no users, it seeds `admin` / `veilgate` and requires a password
-   change on first login.
+   If the DB has no users, it seeds `admin` with a random one-time password,
+   prints it once to the admin log, and requires a password change on first
+   login. On upgrade, an `admin` that still has the pre-1.1.9 default password
+   gets a new one-time password the same way.
 4. `decoys.yaml` is loaded next to `admin.db`. If it does not exist, the server
    writes the curated default decoy list.
 5. Audit logging is configured with DB storage plus a JSONL backup.
@@ -177,9 +179,10 @@ On Linux installs, the systemd sandbox grants the admin service write access to
 
 - Treat the dashboard as an operator surface. Keep it on localhost or behind a
   trusted reverse proxy with TLS.
-- The generated first-run credentials are `admin` / `veilgate`; the DB marks the
-  account as `must_change`, so the first successful login is redirected to the
-  password page.
+- The first-run user is `admin` with a random one-time password printed to the
+  admin log (`journalctl -u veilgate-admin | grep 'one-time password'`). The DB
+  marks the account `must_change`: the UI redirects to the password page and
+  the API answers `403 PASSWORD_CHANGE_REQUIRED` until it is changed.
 - Settings writes update the YAML file immediately, but the running proxy must
   be restarted for core config changes to take effect.
 - Rule, signal, OpenAPI, and decoy edits are written to disk immediately. Rule,
