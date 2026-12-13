@@ -7,7 +7,7 @@ Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
-## [1.1.9] — Unreleased
+## [1.1.9] — 2026-12-13
 
 ### Security
 
@@ -469,7 +469,8 @@ See [BUGS.md](BUGS.md) for the full lifecycle of each report.
 
 ---
 
-[Unreleased]: https://github.com/C0oki3s/veilgate/compare/v1.1.5...HEAD
+[Unreleased]: https://github.com/C0oki3s/veilgate/compare/v1.1.9...HEAD
+[1.1.9]: https://github.com/C0oki3s/veilgate/compare/v1.1.8...v1.1.9
 [1.1.5]: https://github.com/C0oki3s/veilgate/compare/v1.1.4...v1.1.5
 [1.1.4]: https://github.com/C0oki3s/veilgate/compare/v1.1.3...v1.1.4
 [1.1.3]: https://github.com/C0oki3s/veilgate/compare/v1.1.1...v1.1.3

@@ -11,10 +11,10 @@ Times are UTC.
 
 | ID | Title | Type | Severity | Affected | Reported | Triaged | Fixed | Released in | Status | Reporter |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| [VG-2026-001](#vg-2026-001) | Admin REST API ignored the forced first-login password change | Vulnerability | **Critical** (network-reachable admin) / High (loopback) | 1.1.6 – 1.1.8 | 2026-12-12 07:48 | 2026-12-13 12:03 | 2026-12-13 | 1.1.9 | Fixed, release pending | [kta1kri](https://github.com/kta1kri) |
-| [VG-2026-002](#vg-2026-002) | Proxy dropped every request when `challenge.yaml` was missing | Bug (availability) | Low | 1.0.0 – 1.1.8 | 2026-12-12 07:48 | 2026-12-13 12:03 | 2026-12-13 | 1.1.9 | Fixed, release pending | [kta1kri](https://github.com/kta1kri) |
-| [VG-2026-003](#vg-2026-003) | Request path with invalid UTF-8 crashed the request handler | Vulnerability | Low | 1.1.4 – 1.1.8 | 2026-12-12 07:48 | 2026-12-13 12:03 | 2026-12-13 | 1.1.9 | Fixed, release pending | [kta1kri](https://github.com/kta1kri) |
-| [VG-2026-004](#vg-2026-004) | Unbounded metrics label growth from request paths | Vulnerability | Medium | 1.1.4 – 1.1.8 | 2026-12-13 12:03 | 2026-12-13 12:03 | 2026-12-13 | 1.1.9 | Fixed, release pending | Found by the maintainer while triaging VG-2026-003 |
+| [VG-2026-001](#vg-2026-001) | Admin REST API ignored the forced first-login password change | Vulnerability | **Critical** (network-reachable admin) / High (loopback) | 1.1.6 – 1.1.8 | 2026-12-12 07:48 | 2026-12-13 12:03 | 2026-12-13 | 1.1.9 | Released | [kta1kri](https://github.com/kta1kri) |
+| [VG-2026-002](#vg-2026-002) | Proxy dropped every request when `challenge.yaml` was missing | Bug (availability) | Low | 1.0.0 – 1.1.8 | 2026-12-12 07:48 | 2026-12-13 12:03 | 2026-12-13 | 1.1.9 | Released | [kta1kri](https://github.com/kta1kri) |
+| [VG-2026-003](#vg-2026-003) | Request path with invalid UTF-8 crashed the request handler | Vulnerability | Low | 1.1.4 – 1.1.8 | 2026-12-12 07:48 | 2026-12-13 12:03 | 2026-12-13 | 1.1.9 | Released | [kta1kri](https://github.com/kta1kri) |
+| [VG-2026-004](#vg-2026-004) | Unbounded metrics label growth from request paths | Vulnerability | Medium | 1.1.4 – 1.1.8 | 2026-12-13 12:03 | 2026-12-13 12:03 | 2026-12-13 | 1.1.9 | Released | Found by the maintainer while triaging VG-2026-003 |
 
 ## Lifecycle
 
@@ -58,7 +58,7 @@ Severity follows CVSS 3.1 base scores, adjusted for how VeilGate is deployed.
   (8.9, `AV:L`).
 - **Affected:** 1.1.6 – 1.1.8 (`veilgate-admin`). **Fixed in:** 1.1.9.
 - **Reported:** 2026-12-12 07:48 · **Triaged:** 2026-12-13 12:03 ·
-  **Fixed:** 2026-12-13 · **Status:** Fixed, release pending.
+  **Fixed:** 2026-12-13 · **Status:** Released in 1.1.9 (2026-12-13).
 - **Reporter:** [kta1kri](https://github.com/kta1kri).
 - **Impact:** A fresh admin DB was seeded with a well-known password. The UI
   forced a password change, but the `/api/v1/*` routes did not, so the
@@ -81,7 +81,7 @@ Severity follows CVSS 3.1 base scores, adjusted for how VeilGate is deployed.
   unparseable `challenge.yaml` at startup; not remotely triggerable).
 - **Affected:** 1.0.0 – 1.1.8. **Fixed in:** 1.1.9.
 - **Reported:** 2026-12-12 07:48 · **Triaged:** 2026-12-13 12:03 ·
-  **Fixed:** 2026-12-13 · **Status:** Fixed, release pending.
+  **Fixed:** 2026-12-13 · **Status:** Released in 1.1.9 (2026-12-13).
 - **Reporter:** [kta1kri](https://github.com/kta1kri).
 - **Impact:** With an empty rules directory the start-page check
   dereferenced nil rules, so every request got an empty reply instead of the
@@ -97,7 +97,7 @@ Severity follows CVSS 3.1 base scores, adjusted for how VeilGate is deployed.
   the sender's own request and writes a stack trace to the log).
 - **Affected:** 1.1.4 – 1.1.8. **Fixed in:** 1.1.9.
 - **Reported:** 2026-12-12 07:48 · **Triaged:** 2026-12-13 12:03 ·
-  **Fixed:** 2026-12-13 · **Status:** Fixed, release pending.
+  **Fixed:** 2026-12-13 · **Status:** Released in 1.1.9 (2026-12-13).
 - **Reporter:** [kta1kri](https://github.com/kta1kri).
 - **Fix:** invalid UTF-8 is replaced before the path is used as a metrics
   label.
@@ -110,7 +110,7 @@ Severity follows CVSS 3.1 base scores, adjusted for how VeilGate is deployed.
   growth).
 - **Affected:** 1.1.4 – 1.1.8. **Fixed in:** 1.1.9.
 - **Found:** 2026-12-13 12:03, by the maintainer while triaging VG-2026-003 ·
-  **Fixed:** 2026-12-13 · **Status:** Fixed, release pending.
+  **Fixed:** 2026-12-13 · **Status:** Released in 1.1.9 (2026-12-13).
 - **Impact:** every distinct request path created new endpoint metric series.
 - **Fix:** path buckets are capped at 1,000; further new paths are counted
   under `{other}`.
