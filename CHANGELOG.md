@@ -9,6 +9,9 @@ Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [1.1.9] — 2026-12-13
 
+The `v1.1.9` tag points at the GitHub-signed merge commit of the release
+pull request, so the release shows as verified on GitHub.
+
 ### Security
 
 - **VG-2026-001 (High):** the admin REST API now enforces the
