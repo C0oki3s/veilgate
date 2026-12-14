@@ -3,6 +3,7 @@ package detector
 import (
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 )
 
@@ -58,7 +59,7 @@ func (s *Scorer) scoreUserAgent(r *http.Request) Signal {
 		return Signal{Name: "empty_ua", Points: s.rules.EmptyUserAgent.Points, Reason: "no User-Agent"}
 	}
 	for _, sub := range s.rules.SuspiciousUserAgents.Substrings {
-		if strings.Contains(ua, strings.ToLower(sub)) {
+		if sub != "" && strings.Contains(ua, strings.ToLower(sub)) {
 			return Signal{
 				Name:   "suspicious_ua",
 				Points: s.rules.SuspiciousUserAgents.Points,
@@ -66,7 +67,52 @@ func (s *Scorer) scoreUserAgent(r *http.Request) Signal {
 			}
 		}
 	}
+	if pts := s.rules.AutomationUserAgents.Points; pts > 0 {
+		for _, sub := range s.rules.AutomationUserAgents.Substrings {
+			if sub != "" && strings.Contains(ua, strings.ToLower(sub)) {
+				return Signal{
+					Name:   "automation_ua",
+					Points: pts,
+					Reason: "user-agent is a generic HTTP client library: " + sub,
+				}
+			}
+		}
+	}
 	return Signal{}
+}
+
+// sendsSecFetch reports whether the claimed browser sends Sec-Fetch-*
+// headers at all. Safari added them in 16.4; older Safari never does.
+func sendsSecFetch(ua string) bool {
+	lua := strings.ToLower(ua)
+	if strings.Contains(lua, "chrome/") || strings.Contains(lua, "chromium/") ||
+		strings.Contains(lua, "firefox/") || strings.Contains(lua, "edg/") {
+		return true
+	}
+	if !strings.Contains(lua, "safari/") {
+		return true
+	}
+	// Safari: "Version/16.3 ... Safari/605.1.15"; iOS other browsers use
+	// WebKit too and report the same Version token.
+	i := strings.Index(lua, "version/")
+	if i < 0 {
+		return true
+	}
+	v := lua[i+len("version/"):]
+	end := 0
+	for end < len(v) && (v[end] == '.' || (v[end] >= '0' && v[end] <= '9')) {
+		end++
+	}
+	parts := strings.SplitN(v[:end], ".", 3)
+	major, err := strconv.Atoi(parts[0])
+	if err != nil {
+		return true
+	}
+	minor := 0
+	if len(parts) > 1 {
+		minor, _ = strconv.Atoi(parts[1])
+	}
+	return major > 16 || (major == 16 && minor >= 4)
 }
 
 // scoreSecFetch fires when a client claims to be a browser but sends an
@@ -90,6 +136,11 @@ func (s *Scorer) scoreSecFetch(r *http.Request) Signal {
 	if !looksLikeBrowserUA(r.UserAgent()) {
 		return Signal{}
 	}
+	// Browsers omit Sec-Fetch-* on non-secure origins and old Safari never
+	// sends them, so absence only means something over HTTPS.
+	if !secureTransport(r) || !sendsSecFetch(r.UserAgent()) {
+		return Signal{}
+	}
 	if present == 0 {
 		return Signal{Name: "sec_fetch_absent", Points: 12,
 			Reason: "claimed browser UA but no Sec-Fetch-* headers present"}
@@ -109,7 +160,8 @@ func (s *Scorer) scoreAcceptEncoding(r *http.Request) Signal {
 		return Signal{Name: "ae_browser_empty", Points: 12,
 			Reason: "browser-shaped UA but Accept-Encoding is empty"}
 	}
-	if !strings.Contains(v, "br") {
+	// Browsers only advertise brotli over HTTPS.
+	if !strings.Contains(v, "br") && secureTransport(r) {
 		return Signal{Name: "ae_browser_no_br", Points: 8,
 			Reason: "browser-shaped UA but Accept-Encoding is missing brotli"}
 	}

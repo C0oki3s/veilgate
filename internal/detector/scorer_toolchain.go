@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/C0oki3s/veilgate/internal/rules"
@@ -96,6 +97,10 @@ func (s *Scorer) scoreToolchainHMM(events []ClientEvent) Signal {
 }
 
 // scorePathBruteforce detects one client rapidly walking a wordlist.
+//
+// It counts distinct paths that came back as misses (403/404/405/410). A
+// browser loading one page legitimately requests dozens of distinct asset
+// URLs, all of which exist; a wordlist walk is mostly misses.
 func (s *Scorer) scorePathBruteforce(events []ClientEvent) Signal {
 	tiers := s.rules.PathBruteforce.Tiers
 	if len(tiers) == 0 || len(events) < 2 {
@@ -103,7 +108,9 @@ func (s *Scorer) scorePathBruteforce(events []ClientEvent) Signal {
 	}
 	seen := make(map[string]struct{}, len(events))
 	for _, e := range events {
-		seen[e.Path] = struct{}{}
+		if isMissStatus(e.Status) {
+			seen[e.Path] = struct{}{}
+		}
 	}
 	distinct := len(seen)
 	for _, tier := range tiers {
@@ -111,11 +118,88 @@ func (s *Scorer) scorePathBruteforce(events []ClientEvent) Signal {
 			return Signal{
 				Name:   "path_bruteforce",
 				Points: tier.Points,
-				Reason: fmt.Sprintf("client hit %d distinct paths inside the window (wordlist bruteforce)", distinct),
+				Reason: fmt.Sprintf("client got %d distinct not-found paths inside the window (wordlist bruteforce)", distinct),
 			}
 		}
 	}
 	return Signal{}
+}
+
+// maxBodyScan is how much of a request body the payload scanners inspect.
+const maxBodyScan = 64 * 1024
+
+// peekBody returns up to maxBodyScan bytes of the request body and restores
+// r.Body so the full body still reaches the upstream. Works for unknown
+// (chunked) and oversized bodies: only the prefix is buffered.
+func peekBody(r *http.Request) []byte {
+	if r.Body == nil || r.Body == http.NoBody {
+		return nil
+	}
+	buf, err := io.ReadAll(io.LimitReader(r.Body, maxBodyScan))
+	rest := r.Body
+	r.Body = readCloser{Reader: io.MultiReader(bytes.NewReader(buf), rest), Closer: rest}
+	if err != nil {
+		return nil
+	}
+	return buf
+}
+
+type readCloser struct {
+	io.Reader
+	io.Closer
+}
+
+var matchCleaner = strings.NewReplacer("/**/", " ", "\x00", "", "\t", " ", "\n", " ", "\r", " ")
+
+// normalizeForMatch lowercases s and undoes common evasion encodings:
+// repeated URL decoding (up to 3 rounds, for double/triple encoding),
+// '+' as space, SQL inline comments and NUL bytes. Returns all distinct
+// forms so markers written for either raw or decoded input still match.
+func normalizeForMatch(s string) []string {
+	out := []string{strings.ToLower(s)}
+	cur := s
+	for i := 0; i < 3; i++ {
+		dec, err := url.QueryUnescape(cur)
+		if err != nil {
+			dec, err = url.PathUnescape(cur)
+		}
+		if err != nil || dec == cur {
+			break
+		}
+		cur = dec
+		out = append(out, strings.ToLower(cur))
+	}
+	last := strings.ToLower(cur)
+	clean := matchCleaner.Replace(last)
+	clean = stripSQLComments(clean)
+	clean = strings.Join(strings.Fields(clean), " ")
+	if clean != last {
+		out = append(out, clean)
+	}
+	return out
+}
+
+// stripSQLComments replaces /* ... */ blocks with a space in one linear
+// pass (an unterminated comment is left as-is).
+func stripSQLComments(s string) string {
+	i := strings.Index(s, "/*")
+	if i < 0 {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for i >= 0 {
+		j := strings.Index(s[i+2:], "*/")
+		if j < 0 {
+			break
+		}
+		b.WriteString(s[:i])
+		b.WriteByte(' ')
+		s = s[i+2+j+2:]
+		i = strings.Index(s, "/*")
+	}
+	b.WriteString(s)
+	return b.String()
 }
 
 // scoreWordlistPath matches the request path against known dirsearch/nikto
@@ -144,15 +228,32 @@ func (s *Scorer) scoreInjection(r *http.Request) Signal {
 	if cfg.Points == 0 || len(cfg.Substrings) == 0 {
 		return Signal{}
 	}
-	haystacks := []string{
-		strings.ToLower(r.URL.Path),
-		strings.ToLower(r.URL.RawQuery),
+	var haystacks []string
+	haystacks = append(haystacks, normalizeForMatch(r.URL.EscapedPath())...)
+	haystacks = append(haystacks, normalizeForMatch(r.URL.RawQuery)...)
+	var bodyHay []string
+	if body := peekBody(r); len(body) > 0 {
+		bodyHay = normalizeForMatch(string(body))
 	}
-	if r.Body != nil && (r.ContentLength >= 0 && r.ContentLength <= 64*1024) {
-		body, err := io.ReadAll(r.Body)
-		r.Body = io.NopCloser(bytes.NewReader(body))
-		if err == nil && len(body) > 0 {
-			haystacks = append(haystacks, strings.ToLower(string(body)))
+	// Bodies hold user-written text; use the high-precision list when the
+	// rule pack provides one.
+	bodyNeedles := cfg.BodySubstrings
+	if len(bodyNeedles) == 0 {
+		bodyNeedles = cfg.Substrings
+	}
+	for _, sub := range bodyNeedles {
+		needle := strings.ToLower(sub)
+		if needle == "" {
+			continue
+		}
+		for _, h := range bodyHay {
+			if strings.Contains(h, needle) {
+				return Signal{
+					Name:   "injection_marker",
+					Points: cfg.Points,
+					Reason: "request body contains attack payload marker: " + sub,
+				}
+			}
 		}
 	}
 	if len(cfg.Headers) == 0 {
@@ -175,6 +276,9 @@ func (s *Scorer) scoreInjection(r *http.Request) Signal {
 	}
 	for _, sub := range cfg.Substrings {
 		needle := strings.ToLower(sub)
+		if needle == "" {
+			continue
+		}
 		for _, h := range haystacks {
 			if strings.Contains(h, needle) {
 				return Signal{
@@ -195,11 +299,9 @@ func (s *Scorer) scoreOOB(r *http.Request) Signal {
 	if cfg.Points == 0 || len(cfg.Substrings) == 0 {
 		return Signal{}
 	}
-	candidates := []string{
-		strings.ToLower(r.URL.Path),
-		strings.ToLower(r.URL.RawQuery),
-		strings.ToLower(r.Host),
-	}
+	candidates := []string{strings.ToLower(r.Host)}
+	candidates = append(candidates, normalizeForMatch(r.URL.EscapedPath())...)
+	candidates = append(candidates, normalizeForMatch(r.URL.RawQuery)...)
 	for _, vs := range r.Header {
 		for _, v := range vs {
 			candidates = append(candidates, strings.ToLower(v))

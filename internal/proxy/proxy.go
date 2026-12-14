@@ -249,6 +249,27 @@ func NewServer(cfg *config.Config, scorer *detector.Scorer, tarpit http.Handler,
 	}, nil
 }
 
+// requestIsSecure reports whether the client used HTTPS: TLS on this
+// connection, or X-Forwarded-Proto: https from a trusted proxy.
+func (s *Server) requestIsSecure(r *http.Request) bool {
+	if r.TLS != nil {
+		return true
+	}
+	if len(s.trustedProxies) == 0 {
+		return false
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = r.RemoteAddr
+	}
+	ip := net.ParseIP(strings.TrimSpace(host))
+	if ip == nil || !ipInAny(ip, s.trustedProxies) {
+		return false
+	}
+	proto := strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-Proto"), ",")[0])
+	return strings.EqualFold(proto, "https")
+}
+
 func (s *Server) Handler() http.Handler {
 	return http.HandlerFunc(s.serve)
 }
@@ -384,6 +405,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	r = r.WithContext(ctx)
 
 	clientID := resolveClientIP(r, s.trustedProxies)
+	r = r.WithContext(detector.WithSecureTransport(r.Context(), s.requestIsSecure(r)))
 	score := s.scorer.Score(clientID, r)
 	telemetry.ScoreHistogram.Observe(float64(score.Total))
 
@@ -423,6 +445,12 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	}
 
 	decision := s.decide(score.Total)
+	// A tarpit needs corroboration: a decisive signal, or evidence from
+	// several independent families. A high score built from one family
+	// (e.g. "looks automated") is challenged instead.
+	if decision == DecisionTarpit && !score.TarpitEligible(s.cfg.Detector.TarpitMinFamilies) {
+		decision = DecisionChallenge
+	}
 	telemetry.ScoreByDecision.WithLabelValues(decision.String()).Observe(float64(score.Total))
 
 	// Public-IP rotation cross-signal: track whether this client is a
@@ -613,7 +641,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 			rec := &statusRecorder{ResponseWriter: w}
 			s.grpcProxy.ServeHTTP(rec, r)
 			if s.tracker != nil && rec.status > 0 {
-				s.tracker.RecordStatus(clientID, rec.status, r.URL.Path, r.Method)
+				s.tracker.RecordStatusFor(clientID, score.EventSeq, rec.status, r.URL.Path, r.Method)
 			}
 		}
 		return
@@ -662,7 +690,12 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	// Feed the response status into the per-client tracker so the
 	// failure-recovery signal can compare with the next request shape.
 	if s.tracker != nil && rec.status > 0 {
-		s.tracker.RecordStatus(clientID, rec.status, r.URL.Path, r.Method)
+		// Only upstream responses describe the app: a challenge page (401)
+		// or tarpit response (fake statuses) must not count as the client
+		// hitting missing routes.
+		if decision == DecisionReal || decision == DecisionObserve {
+			s.tracker.RecordStatusFor(clientID, score.EventSeq, rec.status, r.URL.Path, r.Method)
+		}
 		// Arm the bundle-mining signal when the upstream delivered a JS
 		// asset successfully. Path check is fast; it avoids the overhead
 		// of inspecting the response content-type on the hot path.

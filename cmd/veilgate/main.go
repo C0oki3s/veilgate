@@ -368,6 +368,9 @@ func main() {
 	scorer := detector.NewScorer(tracker, cfg.Detector.ProbePaths, cfg.Detector.TrustedIPs)
 	scorer.SetRules(detectorRules)
 	scorer.SetIPReputation(ipRep)
+	// Verifies known-bot User-Agent claims (known_bots in the detector
+	// rules) with forward-confirmed reverse DNS, off the request path.
+	scorer.SetBotVerifier(detector.NewBotVerifier(nil))
 
 	if signalsVal, err := rules.LoadSignals(cfg.RulesDir); err != nil {
 		log.Warn().Err(err).Msg("load signals.yaml failed; all signals enabled with default points")

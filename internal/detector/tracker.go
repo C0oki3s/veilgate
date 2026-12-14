@@ -1,9 +1,65 @@
 package detector
 
 import (
+	"net"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
+
+// ClientKey maps a client IP to the identity used for per-client history.
+// IPv4 addresses are used as-is. IPv6 addresses are grouped by their /64
+// prefix: a single subscriber or VPS normally owns a whole /64, so rotating
+// through addresses inside it must not reset the client's history.
+// Non-IP inputs are returned unchanged.
+func ClientKey(clientID string) string {
+	ip := net.ParseIP(strings.TrimSpace(clientID))
+	if ip == nil || ip.To4() != nil {
+		return clientID
+	}
+	prefix := ip.Mask(net.CIDRMask(64, 128))
+	return prefix.String() + "/64"
+}
+
+// isStaticAssetPath reports whether a path is a static browser asset whose
+// 4xx (missing favicon, stale hashed chunk) says nothing about intent.
+func isStaticAssetPath(path string) bool {
+	p := strings.ToLower(path)
+	if i := strings.IndexByte(p, '?'); i >= 0 {
+		p = p[:i]
+	}
+	for _, ext := range []string{
+		".js", ".mjs", ".css", ".map", ".png", ".jpg", ".jpeg", ".gif", ".webp",
+		".avif", ".svg", ".ico", ".woff", ".woff2", ".ttf", ".otf", ".eot",
+		".mp4", ".webm", ".mp3", ".json.gz", ".js.gz",
+	} {
+		if strings.HasSuffix(p, ext) {
+			return true
+		}
+	}
+	return false
+}
+
+// isMissStatus reports whether a response status means "nothing here" —
+// the status a path-guessing client mostly receives.
+func isMissStatus(status int) bool {
+	switch status {
+	case 403, 404, 405, 410:
+		return true
+	}
+	return false
+}
+
+// isSubresourceDest reports whether a Sec-Fetch-Dest value is a browser
+// subresource load (as opposed to a navigation or a fetch/XHR call).
+func isSubresourceDest(dest string) bool {
+	switch dest {
+	case "", "document", "empty", "iframe", "frame", "embed", "object":
+		return false
+	}
+	return true
+}
 
 // ClientEvent is one observed request from a client.
 type ClientEvent struct {
@@ -29,6 +85,9 @@ type ClientEvent struct {
 	// over the stage sequence) doesn't re-tokenize the path on every
 	// request.
 	ToolStage string
+	// Seq uniquely identifies the event so a response status can be
+	// attached to the request that produced it (see RecordStatusFor).
+	Seq uint64
 	// HeaderBitmap is a 32-bit presence mask of interesting request headers
 	// (same set as the fleet-rotation signal uses). Stored per-event so the
 	// header_mutation signal can detect mid-session header drops without
@@ -43,6 +102,9 @@ type ClientEvent struct {
 	// Used by the no_cookie_return signal to avoid firing when the browser
 	// legitimately cannot return a cookie without credentials:include + CORS.
 	HasOriginHeader bool
+	// HasAuth is true when the request carried an Authorization header.
+	// Token-authenticated API clients legitimately never send cookies.
+	HasAuth bool
 }
 
 // ClientState tracks rolling behavior for a single client (IP).
@@ -74,7 +136,7 @@ type ClientState struct {
 	LastNon200Method string
 
 	// CookiesSent / RequestsTotal track the cookie-ecology ratio.
-	// Reset on the same window evictions as Events.
+	// Recomputed from Events after every window eviction.
 	CookiesSent   int
 	RequestsTotal int
 
@@ -109,14 +171,59 @@ type ClientState struct {
 	// Access-Control-Allow-Credentials or if the cookie was SameSite=Strict.
 	// The no_cookie_return signal skips this client to avoid false positives.
 	HasCrossOriginRequests bool
+	// AuthHeaderSeen is true when any request in the window carried an
+	// Authorization header (bearer-token API client).
+	AuthHeaderSeen bool
+}
+
+// recomputeLocked rebuilds the window-scoped counters from Events so they
+// describe the current rolling window instead of the client's lifetime.
+// Caller holds st.mu.
+func (st *ClientState) recomputeLocked() {
+	st.RequestsTotal = len(st.Events)
+	st.CookiesSent, st.DocumentFetches, st.SubresourceFetches, st.HeaderMutations = 0, 0, 0, 0
+	st.AuthHeaderSeen = false
+	last := ""
+	for i := range st.Events {
+		e := &st.Events[i]
+		if e.HasCookie {
+			st.CookiesSent++
+		}
+		if e.HasAuth {
+			st.AuthHeaderSeen = true
+		}
+		switch e.SecFetchDest {
+		case "document":
+			st.DocumentFetches++
+		case "":
+		default:
+			st.SubresourceFetches++
+		}
+		if e.HeaderBitmap != "" {
+			if last != "" && e.HeaderBitmap != last {
+				st.HeaderMutations++
+			}
+			last = e.HeaderBitmap
+		}
+	}
+	st.LastHeaderBitmap = last
 }
 
 // Tracker holds per-client state across the process.
 type Tracker struct {
+	seq     atomic.Uint64
 	mu      sync.RWMutex
 	clients map[string]*ClientState
 	window  time.Duration
 	maxHist int
+}
+
+// NextSeq returns a fresh event sequence number (never 0).
+func (t *Tracker) NextSeq() uint64 {
+	if t == nil {
+		return 0
+	}
+	return t.seq.Add(1)
 }
 
 func NewTracker(windowSeconds int) *Tracker {
@@ -129,6 +236,7 @@ func NewTracker(windowSeconds int) *Tracker {
 
 // Record adds an event for a client and returns the updated state.
 func (t *Tracker) Record(clientID string, evt ClientEvent) *ClientState {
+	clientID = ClientKey(clientID)
 	t.mu.Lock()
 	st, ok := t.clients[clientID]
 	if !ok {
@@ -145,28 +253,6 @@ func (t *Tracker) Record(clientID string, evt ClientEvent) *ClientState {
 
 	st.LastSeen = evt.Timestamp
 	st.Events = append(st.Events, evt)
-	st.RequestsTotal++
-	if evt.HasCookie {
-		st.CookiesSent++
-	}
-	switch evt.SecFetchDest {
-	case "document":
-		st.DocumentFetches++
-	case "":
-		// no info — typical for libraries; ignore for the topology ratio.
-	default:
-		st.SubresourceFetches++
-	}
-
-	// Detect header-presence mutations between consecutive requests.
-	// An empty bitmap on the very first request initialises the baseline
-	// without counting as a mutation.
-	if evt.HeaderBitmap != "" {
-		if st.LastHeaderBitmap != "" && evt.HeaderBitmap != st.LastHeaderBitmap {
-			st.HeaderMutations++
-		}
-		st.LastHeaderBitmap = evt.HeaderBitmap
-	}
 	// Mark cross-origin requests; once set it is never cleared because the
 	// no_cookie_return signal should stay suppressed for the whole session.
 	if evt.HasOriginHeader {
@@ -194,6 +280,9 @@ func (t *Tracker) Record(clientID string, evt ClientEvent) *ClientState {
 	if len(st.Events) > t.maxHist {
 		st.Events = st.Events[len(st.Events)-t.maxHist:]
 	}
+	// Counters (cookies, document/subresource, header mutations, auth)
+	// always describe the current window.
+	st.recomputeLocked()
 	// Evict stale UA entries on the same window cutoff so the set
 	// reflects *current* rotation, not all-time distinct UAs.
 	for ua, ts := range st.UniqueUAs {
@@ -206,6 +295,7 @@ func (t *Tracker) Record(clientID string, evt ClientEvent) *ClientState {
 
 // Get returns the state for a client without modifying it.
 func (t *Tracker) Get(clientID string) *ClientState {
+	clientID = ClientKey(clientID)
 	t.mu.RLock()
 	defer t.mu.RUnlock()
 	return t.clients[clientID]
@@ -215,6 +305,7 @@ func (t *Tracker) Get(clientID string) *ClientState {
 // asset. Called from the proxy when the upstream response has a JS
 // content-type. This arms the scoreBundleMining signal for the next 60s.
 func (t *Tracker) RecordJSAsset(clientID string) {
+	clientID = ClientKey(clientID)
 	if t == nil {
 		return
 	}
@@ -233,6 +324,7 @@ func (t *Tracker) RecordJSAsset(clientID string) {
 // Called from the proxy after writing a tarpit response that included a
 // Set-Cookie header. Arms the no_cookie_return signal.
 func (t *Tracker) RecordSetCookie(clientID string) {
+	clientID = ClientKey(clientID)
 	if t == nil {
 		return
 	}
@@ -251,9 +343,17 @@ func (t *Tracker) RecordSetCookie(clientID string) {
 // from the proxy after WriteHeader. Lets the failure-recovery signal
 // compare a 401/403/404 response with the next request's shape.
 func (t *Tracker) RecordStatus(clientID string, status int, path, method string) {
+	t.RecordStatusFor(clientID, 0, status, path, method)
+}
+
+// RecordStatusFor attaches status to the event with sequence seq. When seq
+// is 0 (request not tracked by sequence) it falls back to the newest
+// status-less event with the same path and method.
+func (t *Tracker) RecordStatusFor(clientID string, seq uint64, status int, path, method string) {
 	if t == nil {
 		return
 	}
+	clientID = ClientKey(clientID)
 	t.mu.RLock()
 	st := t.clients[clientID]
 	t.mu.RUnlock()
@@ -262,13 +362,33 @@ func (t *Tracker) RecordStatus(clientID string, status int, path, method string)
 	}
 	st.mu.Lock()
 	defer st.mu.Unlock()
+	// Concurrent requests from one client can finish out of order, so
+	// "the last event" is not necessarily the one this response belongs to.
+	// Match by sequence; without one, take the newest status-less event
+	// for this path+method.
+	for i := len(st.Events) - 1; i >= 0; i-- {
+		e := &st.Events[i]
+		if seq != 0 {
+			if e.Seq == seq {
+				e.Status = status
+				break
+			}
+			continue
+		}
+		if e.Status == 0 && e.Path == path && e.Method == method {
+			e.Status = status
+			break
+		}
+	}
+	// Static assets (favicon, stale hashed chunks) don't drive the
+	// failure-recovery signal: a missing favicon is not a probe.
+	if isStaticAssetPath(path) {
+		return
+	}
 	st.LastStatus = status
 	if status >= 400 {
 		st.LastNon200Path = path
 		st.LastNon200Method = method
-	}
-	if len(st.Events) > 0 {
-		st.Events[len(st.Events)-1].Status = status
 	}
 }
 

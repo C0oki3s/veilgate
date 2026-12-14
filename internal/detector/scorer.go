@@ -1,6 +1,7 @@
 package detector
 
 import (
+	"context"
 	"net/http"
 	"regexp"
 	"strings"
@@ -22,6 +23,44 @@ type Signal struct {
 type Score struct {
 	Total   int
 	Signals []Signal
+	// Families is the number of evidence families that contributed points.
+	Families int
+	// Decisive is true when a signal that alone justifies a tarpit fired
+	// (honeypot, canary replay, attack payload, OOB callback).
+	Decisive bool
+	// EventSeq identifies the tracker event recorded for this request
+	// (0 when none was recorded); pass it to Tracker.RecordStatusFor.
+	EventSeq uint64
+}
+
+// TarpitEligible reports whether the evidence is strong enough for a tarpit:
+// a decisive signal, or points from at least minFamilies independent
+// families. minFamilies <= 1 disables the corroboration requirement.
+func (sc Score) TarpitEligible(minFamilies int) bool {
+	if minFamilies <= 1 || sc.Decisive {
+		return true
+	}
+	return sc.Families >= minFamilies
+}
+
+type transportKey struct{}
+
+// WithSecureTransport records whether the client reached VeilGate over
+// HTTPS (directly or via a trusted TLS-terminating proxy). Browsers only
+// send Sec-Fetch-* headers and advertise brotli on secure origins, so those
+// signals are skipped on plain HTTP.
+func WithSecureTransport(ctx context.Context, secure bool) context.Context {
+	return context.WithValue(ctx, transportKey{}, secure)
+}
+
+// secureTransport reports whether the request arrived over HTTPS. When the
+// caller didn't record it, an unknown transport is treated as secure (the
+// historical behaviour).
+func secureTransport(r *http.Request) bool {
+	if v, ok := r.Context().Value(transportKey{}).(bool); ok {
+		return v
+	}
+	return true
 }
 
 // Scorer combines signals into a total 0-100 score.
@@ -62,7 +101,14 @@ type Scorer struct {
 	// blueprint is the operator-supplied API route map. nil disables the
 	// api_blueprint_miss signal. Set via SetBlueprint; safe to update at runtime.
 	bp *blueprint.Matcher
+
+	// botVerifier checks known-bot claims with forward-confirmed reverse
+	// DNS. nil disables verification (claims stay informational).
+	botVerifier *BotVerifier
 }
+
+// SetBotVerifier wires known-bot verification. nil disables it.
+func (s *Scorer) SetBotVerifier(v *BotVerifier) { s.botVerifier = v }
 
 // CanaryLookup is what the cross-request canary signal calls on every
 // request. Implemented by persist.Store; nil disables the signal.
@@ -227,6 +273,32 @@ func (s *Scorer) Score(clientID string, r *http.Request) Score {
 		return Score{Total: 0, Signals: []Signal{{Name: "trusted_ip", Points: 0, Reason: "allowlisted"}}}
 	}
 
+	// Known bots: a verified search/monitoring bot is exempt; a client
+	// claiming a verifiable bot UA from the wrong network is spoofing.
+	var botSignal *Signal
+	verifiedBot := false
+	if bot := matchKnownBot(r.UserAgent(), s.rules.KnownBots); bot != nil {
+		switch s.botVerifier.Verify(clientID, bot) {
+		case BotVerified:
+			// Verified crawlers are exempt from heuristic scoring, but not
+			// from decisive evidence (honeypot, canary, payloads): a
+			// verified address can still be abused.
+			verifiedBot = true
+			botSignal = &Signal{Name: "verified_bot", Points: 0,
+				Reason: "verified " + bot.Category + " bot: " + bot.Name}
+		case BotSpoofed:
+			pts := bot.SpoofPoints
+			if pts == 0 {
+				pts = 30
+			}
+			botSignal = &Signal{Name: "bot_ua_spoofed", Points: pts,
+				Reason: "User-Agent claims " + bot.Name + " but reverse DNS does not verify"}
+		default:
+			botSignal = &Signal{Name: "declared_bot", Points: bot.Points,
+				Reason: "declared " + bot.Category + " bot: " + bot.Name}
+		}
+	}
+
 	evt := ClientEvent{
 		Timestamp:      time.Now(),
 		Path:           r.URL.Path,
@@ -239,10 +311,15 @@ func (s *Scorer) Score(clientID string, r *http.Request) Score {
 		HeaderBitmap:   mutationBitmap(r),
 		HasConditional: r.Header.Get("If-None-Match") != "" || r.Header.Get("If-Modified-Since") != "",
 		HasOriginHeader: r.Header.Get("Origin") != "",
+		HasAuth:         r.Header.Get("Authorization") != "",
+		Seq:             s.tracker.NextSeq(),
 	}
 	state := s.tracker.Record(clientID, evt)
 
-	var result Score
+	result := Score{EventSeq: evt.Seq}
+	if botSignal != nil {
+		result.Signals = append(result.Signals, *botSignal)
+	}
 
 	// Honeypot hit — highest-confidence single signal.
 	if _, hit := s.honeypotPaths[r.URL.Path]; hit {
@@ -420,12 +497,25 @@ func (s *Scorer) Score(clientID string, r *http.Request) Score {
 		result.Signals = s.applySignalConfig(result.Signals)
 	}
 
-	total := 0
+	// Correlated signals in one family can't stack without limit.
+	result.Families, result.Decisive = applyFamilyCaps(result.Signals, s.rules.FamilyCaps)
+	if verifiedBot && !result.Decisive {
+		result.Signals = []Signal{*botSignal}
+		result.Families = 0
+	}
+
+	total, ruleTotal := 0, 0
 	for _, sig := range result.Signals {
 		total += sig.Points
+		if sig.Name != "ml_agent_score" {
+			ruleTotal += sig.Points
+		}
 	}
 	if total > 100 {
 		total = 100
+	}
+	if ruleTotal > 100 {
+		ruleTotal = 100
 	}
 	result.Total = total
 
@@ -438,9 +528,12 @@ func (s *Scorer) Score(clientID string, r *http.Request) Score {
 	// receive synthetic fake responses; their subsequent requests are reacting
 	// to deception and must not train the "human" class. Observe-mode and
 	// real-traffic (score == 0) remain clean training signal.
-	if s.mlScorer != nil && len(mlVec.Categorical) > 0 {
-		if s.mlTarpitThreshold <= 0 || total < s.mlTarpitThreshold {
-			s.mlScorer.Observe(mlVec, total, s.agentThreshold)
+	//
+	// The label uses the rule-only score: including the model's own points
+	// would let it reinforce its own mistakes.
+	if s.mlScorer != nil && len(mlVec.Categorical) > 0 && !verifiedBot {
+		if s.mlTarpitThreshold <= 0 || ruleTotal < s.mlTarpitThreshold {
+			s.mlScorer.Observe(mlVec, ruleTotal, s.agentThreshold)
 		}
 	}
 
