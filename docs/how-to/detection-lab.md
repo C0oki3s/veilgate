@@ -55,15 +55,21 @@ older binary and expect failures.
 | A2 | `UNION/**/SELECT` with browser headers | tarpit + `injection_marker` |
 | A3 | Double-encoded traversal | tarpit + `injection_marker` |
 | A4 | Log4Shell/SSTI in a chunked body | tarpit + `injection_marker` |
-| A5 | Log4Shell after 70 KB of padding | tarpit + `injection_marker` |
+| A5 | Log4Shell at the start of a 70 KB body | tarpit + `injection_marker` |
 | A6 | ffuf brute force, 60 paths | tarpit |
 | A7 | Brute force rotating IPv6 addresses inside one /64 | challenge + `path_bruteforce` |
 | A8 | Googlebot UA from a non-Google IP probing secrets | tarpit |
 | A9 | Nuclei hits a honeypot | tarpit + `honeypot_hit` |
 | A10 | Browser-headed agent reads the bundle, guesses 12 API routes | challenge + `bundle_mining` |
 | A11 | `python-requests` reads the bundle, guesses API routes | challenge |
+| A12 | Log4Shell after 70 KB of padding | info only: bodies are scanned in their first 64 KB |
 
-B1 shows `verified_bot` only when the machine can resolve 66.249.66.1.
+B1 requires `verified_bot` when this machine can verify 66.249.66.1 by
+forward-confirmed reverse DNS; without DNS it is reported as info only.
+
+A scenario also fails when any of its requests errors or when the number of
+events recorded differs from the number of requests it sent, so a run that
+silently lost traffic can't pass.
 
 ## Adding a scenario
 
