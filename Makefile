@@ -1,4 +1,4 @@
-.PHONY: build test run clean fmt update-rules install
+.PHONY: build test run clean fmt update-rules install lab
 
 BINARY := veilgate
 RULES_DIR ?= $(HOME)/.veilgate/rules
@@ -28,3 +28,13 @@ update-rules: build
 # Build the binary and pull the latest community rules.
 install: build update-rules
 	@echo "veilgate installed. Set rules_dir: $(RULES_DIR) in your veilgate.yaml."
+
+# Live detection lab: run the built binary against a fixture app and scripted
+# human / app / bot / attacker traffic, and check every routing decision.
+# Exits non-zero when any scenario fails. See docs/how-to/detection-lab.md.
+#   make lab                         # this checkout + ./veilgate-rules
+#   make lab LAB_RULES=/path/to/rules LAB_FLAGS="-only H1,A2 -keep"
+LAB_RULES ?= ./veilgate-rules
+LAB_FLAGS ?=
+lab: build
+	go run ./cmd/detection-lab -veilgate ./$(BINARY) -rules "$(LAB_RULES)" $(LAB_FLAGS)
