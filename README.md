@@ -1,4 +1,30 @@
-# VeilGate
+<p align="center">
+  <a href="https://veilgate.dev">
+    <img src="https://veilgate.dev/favicon.svg" alt="VeilGate logo" width="120" height="120"/>
+  </a>
+</p>
+
+<h1 align="center">VeilGate</h1>
+
+<p align="center">
+  <b>Deception reverse proxy for bot, scanner, and LLM-agent defense.</b>
+</p>
+
+<p align="center">
+  <a href="https://github.com/C0oki3s/veilgate/releases/latest"><img src="https://img.shields.io/github/v/release/C0oki3s/veilgate?label=release&color=22d3ee" alt="Latest release"/></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-22d3ee" alt="License: Apache-2.0"/></a>
+  <a href="https://www.npmjs.com/package/@veilgate/client"><img src="https://img.shields.io/npm/v/@veilgate/client?label=%40veilgate%2Fclient&logo=npm&color=22d3ee" alt="@veilgate/client on npm"/></a>
+  <a href="https://www.npmjs.com/package/@veilgate/node"><img src="https://img.shields.io/npm/v/@veilgate/node?label=%40veilgate%2Fnode&logo=npm&color=22d3ee" alt="@veilgate/node on npm"/></a>
+  <a href="https://github.com/C0oki3s/veilgate-rules"><img src="https://img.shields.io/badge/rules-veilgate--rules-22d3ee?logo=github" alt="veilgate-rules"/></a>
+</p>
+
+<p align="center">
+  <a href="https://veilgate.dev">Website</a> ·
+  <a href="https://veilgate.dev/docs">Docs</a> ·
+  <a href="https://veilgate.dev/rules">Rules</a> ·
+  <a href="https://veilgate.dev/blog">Blog</a> ·
+  <a href="#ecosystem">SDKs &amp; rules</a>
+</p>
 
 VeilGate is an open-source deception proxy for teams that want to raise the cost
 of automated security probing without putting fragile block rules in front of
@@ -185,8 +211,86 @@ signals. Rules come from one place:
   Full guide and rollback procedure:
   [docs/how-to/install-community-rules.md](docs/how-to/install-community-rules.md).
 
+## Ecosystem
+
+VeilGate is the proxy in this repository. These companion projects are
+maintained alongside it:
+
+| Project | What it is | Install |
+| --- | --- | --- |
+| [veilgate-rules](https://github.com/C0oki3s/veilgate-rules) | Community YAML detection rules: scanner UAs, JA3/JA4 fingerprints, honeypot paths, tarpit routes, IP reputation CIDRs | `veilgate update-rules` |
+| [@veilgate/client](https://www.npmjs.com/package/@veilgate/client) ([source](https://github.com/C0oki3s/veilgate-client)) | Browser SDK: attaches VeilGate credentials to `fetch`/XHR and solves PoW challenges | `npm install @veilgate/client` |
+| [@veilgate/node](https://www.npmjs.com/package/@veilgate/node) ([source](https://github.com/C0oki3s/veilgate-node)) | Node.js SDK (Node 18+): bearer tokens, HMAC-signed server-to-server calls, decoy response headers | `npm install @veilgate/node` |
+
+### Rules — `veilgate-rules`
+
+The proxy ships with no built-in rules. Install the community pack into the
+`rules_dir` from your config (see [Rules](#rules) above for versions, backups
+and hot reload):
+
+```bash
+veilgate update-rules                                # latest release into ~/.veilgate/rules
+veilgate update-rules --config configs/veilgate.yaml # use rules_dir from your config
+```
+
+To add your own coverage, drop an extra YAML file into the right subdirectory
+instead of editing the core files. List fields are appended at load time:
+
+```yaml
+# ~/.veilgate/rules/detector/useragents/my-scanners.yaml
+suspicious_user_agents:
+  substrings:
+    - my-new-scanner
+```
+
+### Browser apps — `@veilgate/client`
+
+Use this when a single-page app calls an API behind VeilGate in `challenge`
+or `auto` mode. It patches `fetch` and `XMLHttpRequest`, solves the
+proof-of-work challenge when one is issued, and re-attaches the token on later
+requests:
+
+```ts
+import { init, handleAll } from "@veilgate/client";
+
+await init({ baseURL: "https://gate.example.com" }); // omit baseURL for same-origin
+handleAll();
+// Every fetch() / XHR call now carries VeilGate credentials.
+```
+
+Need the token yourself? Call `getToken()` and send it as
+`Authorization: Bearer <token>`. Full options, including the built-in
+verification overlay: [veilgate-client README](https://github.com/C0oki3s/veilgate-client#readme).
+
+### Servers and workers — `@veilgate/node`
+
+Use this for server-to-server callers that cannot run a browser challenge.
+It returns a `fetch`-compatible function that signs every request:
+
+```ts
+import { hmacFetch, bearerFetch } from "@veilgate/node";
+
+// HMAC-signed requests (matches VeilGate's verifier chain)
+const apiFetch = hmacFetch({ clientId: "payments", secret: process.env.VG_SECRET! });
+await apiFetch("https://api.example.com/charge", {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ amount: 100 }),
+});
+
+// Or a static bearer token
+const tokenFetch = bearerFetch(process.env.VG_TOKEN!);
+```
+
+Configure the matching client ID and secret on the proxy side as described in
+[docs/how-to/server-to-server-hmac.md](docs/how-to/server-to-server-hmac.md).
+The package also includes `decoyMiddleware()` for Express, Fastify and plain
+`http` servers, which adds tarpit breadcrumbs to your API's response headers.
+See the [veilgate-node README](https://github.com/C0oki3s/veilgate-node#readme).
+
 ## Documentation
 
+- [veilgate.dev](https://veilgate.dev): project website, hosted docs, rule browser and blog.
 - [Getting Started](docs/getting-started/README.md): local run and first checks.
 - [Configuration Reference](docs/reference/config-reference.md): `veilgate.yaml` and rule files.
 - [Deployment](docs/deployment/README.md): Linux/systemd installation.
