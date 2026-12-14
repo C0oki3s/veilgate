@@ -207,6 +207,12 @@ type DetectorConfig struct {
 	// Empty list = never honor XFF (stops Log4Shell/XSS injection into the header).
 	TrustedProxies []string `yaml:"trusted_proxies"`
 	WindowSeconds  int      `yaml:"window_seconds"`
+	// TarpitMinFamilies is how many independent evidence families must
+	// contribute before a score can tarpit, unless a decisive signal
+	// (honeypot, canary, attack payload, OOB host) fired. Requests that
+	// cross the tarpit threshold without that corroboration are challenged
+	// instead. 0 = default (2); 1 = no corroboration required.
+	TarpitMinFamilies int `yaml:"tarpit_min_families"`
 }
 
 type TarpitConfig struct {
@@ -313,6 +319,9 @@ func (c *Config) applyDefaults() {
 	}
 	if c.Detector.WindowSeconds == 0 {
 		c.Detector.WindowSeconds = 90
+	}
+	if c.Detector.TarpitMinFamilies == 0 {
+		c.Detector.TarpitMinFamilies = 2
 	}
 	if c.Tarpit.MinLatencyMs == 0 {
 		c.Tarpit.MinLatencyMs = 500

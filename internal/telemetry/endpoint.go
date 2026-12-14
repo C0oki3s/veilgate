@@ -195,8 +195,14 @@ func SignalFamily(name string) string {
 		"tls_bot",
 		"tls_non_browser",
 		"h2_bot",
-		"h2_non_browser":
+		"h2_non_browser",
+		"automation_ua",
+		"bot_ua_spoofed":
 		return "fingerprint"
+
+	// bots — declared and verified crawlers (classification, not attack)
+	case "verified_bot", "declared_bot":
+		return "bots"
 
 	// behavioral — session-level anomalies
 	case "cache_miss_anomaly",

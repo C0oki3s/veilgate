@@ -233,6 +233,11 @@ func (s *Scorer) scoreCacheMissAnomaly(events []ClientEvent) Signal {
 		if events[i].Timestamp.Before(cutoff) {
 			continue
 		}
+		// Browser fetch()/XHR calls to JSON APIs are never conditional, and
+		// single-page apps poll them by design.
+		if events[i].SecFetchDest == "empty" {
+			continue
+		}
 		p := strings.ToLower(events[i].Path)
 		ps := stats[p]
 		if ps == nil {

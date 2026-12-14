@@ -60,13 +60,21 @@ func (s *Scorer) scoreFleetRotation(clientID string, r *http.Request, ja4 string
 	if len(tiers) == 0 {
 		return Signal{}, "", 0
 	}
+	// Ordinary browsers share one fingerprint across thousands of
+	// unrelated visitors (same UA family, header set and TLS stack), so a
+	// browser-shaped request with a complete Sec-Fetch triple says nothing
+	// about rotation. IPv6 rotation inside a /64 is handled by ClientKey.
+	if looksLikeBrowserUA(r.UserAgent()) && r.Header.Get("Sec-Fetch-Site") != "" &&
+		r.Header.Get("Sec-Fetch-Mode") != "" && r.Header.Get("Sec-Fetch-Dest") != "" {
+		return Signal{}, "", 0
+	}
 	uaFam := UAFamilyFromUA(r.UserAgent())
 	ja4p := ja4
 	if len(ja4p) > 10 {
 		ja4p = ja4p[:10]
 	}
 	hdr := headerBitmap(r)
-	fp, distinct := s.fleet.Observe(clientID, uaFam, ja4p, hdr, r.Method, time.Now())
+	fp, distinct := s.fleet.Observe(ClientKey(clientID), uaFam, ja4p, hdr, r.Method, time.Now())
 	for _, tier := range tiers {
 		if distinct >= tier.DistinctIPs {
 			return Signal{

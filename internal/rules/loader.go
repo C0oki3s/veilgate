@@ -18,6 +18,29 @@ type Detector struct {
 		Substrings []string `yaml:"substrings"`
 	} `yaml:"suspicious_user_agents"`
 
+	// AutomationUserAgents lists generic HTTP client libraries (okhttp,
+	// python-requests, curl, …). They identify automation, not hostility:
+	// mobile apps, webhooks and partner integrations use them every day.
+	// Scored lower than SuspiciousUserAgents and only when no suspicious
+	// UA matched.
+	AutomationUserAgents struct {
+		Points     int      `yaml:"points"`
+		Substrings []string `yaml:"substrings"`
+	} `yaml:"automation_user_agents"`
+
+	// KnownBots identifies declared crawlers and bots by User-Agent.
+	// Entries with rdns suffixes are verified with forward-confirmed
+	// reverse DNS; a verified bot is exempt from scoring and a failed
+	// verification fires bot_ua_spoofed.
+	KnownBots []KnownBot `yaml:"known_bots"`
+
+	// FamilyCaps limits how many points one evidence family can add to a
+	// request's score, so correlated signals (e.g. several "many paths"
+	// signals) cannot stack into a tarpit on their own. Keys are family
+	// names (deception, payload, discovery, client, behaviour, network,
+	// ml, custom). Missing keys use built-in defaults; 0 means uncapped.
+	FamilyCaps map[string]int `yaml:"family_caps"`
+
 	BrowserHeaders struct {
 		Hints []string `yaml:"hints"`
 		Tiers []struct {
@@ -74,6 +97,10 @@ type Detector struct {
 	InjectionMarkers struct {
 		Points     int      `yaml:"points"`
 		Substrings []string `yaml:"substrings"`
+		// BodySubstrings, when non-empty, replaces Substrings for request
+		// bodies. Bodies carry user-written text (comments, HTML templates,
+		// code snippets), so they need a higher-precision list.
+		BodySubstrings []string `yaml:"body_substrings"`
 		// Headers to also scan (beyond path + query). Case-insensitive.
 		// Empty = scan all request headers.
 		Headers []string `yaml:"headers"`
@@ -145,6 +172,23 @@ type Detector struct {
 }
 
 // AuthPathPattern is one entry in BehavioralSignals.AuthPathPatterns.
+// KnownBot describes one declared crawler or bot.
+type KnownBot struct {
+	Name string `yaml:"name"`
+	// UA substrings (case-insensitive); any match identifies the bot.
+	UA []string `yaml:"ua"`
+	// Category: search, ai_crawler, ai_assistant, social, monitor, webhook, seo.
+	Category string `yaml:"category"`
+	// RDNS lists hostname suffixes (e.g. ".googlebot.com") for
+	// forward-confirmed reverse DNS verification. Empty = unverifiable.
+	RDNS []string `yaml:"rdns"`
+	// Points added when the bot is identified but not verified-exempt
+	// (informational by default).
+	Points int `yaml:"points"`
+	// SpoofPoints is added when RDNS verification fails. Default 30.
+	SpoofPoints int `yaml:"spoof_points"`
+}
+
 type AuthPathPattern struct {
 	Pattern string `yaml:"pattern"` // required: path substring to match
 	Label   string `yaml:"label"`   // required: category bucket
@@ -271,8 +315,42 @@ func mergeDetectorDir(dir string, d *Detector) error {
 		if p.Timing.MinEvents > 0 {
 			d.Timing = p.Timing
 		}
+		if p.AutomationUserAgents.Points != 0 {
+			d.AutomationUserAgents.Points = p.AutomationUserAgents.Points
+		}
+		for k, v := range p.FamilyCaps {
+			if d.FamilyCaps == nil {
+				d.FamilyCaps = make(map[string]int)
+			}
+			d.FamilyCaps[k] = v
+		}
+		// Behavioral sub-configs: take a block when the file sets any value
+		// in it. Previously these were never merged from rules/detector/,
+		// so tuning in detector/config.yaml was silently ignored.
+		bs, pb := &d.BehavioralSignals, p.BehavioralSignals
+		if pb.SchemaFirst.CheckLimit != 0 || pb.SchemaFirst.Points != 0 {
+			bs.SchemaFirst = pb.SchemaFirst
+		}
+		if pb.CacheMissAnomaly != (Detector{}).BehavioralSignals.CacheMissAnomaly {
+			bs.CacheMissAnomaly = pb.CacheMissAnomaly
+		}
+		if pb.HeaderMutation != (Detector{}).BehavioralSignals.HeaderMutation {
+			bs.HeaderMutation = pb.HeaderMutation
+		}
+		if pb.AuthProbeSequence != (Detector{}).BehavioralSignals.AuthProbeSequence {
+			bs.AuthProbeSequence = pb.AuthProbeSequence
+		}
+		if pb.NoCookieReturn != (Detector{}).BehavioralSignals.NoCookieReturn {
+			bs.NoCookieReturn = pb.NoCookieReturn
+		}
+		if pb.EncodingChain != (Detector{}).BehavioralSignals.EncodingChain {
+			bs.EncodingChain = pb.EncodingChain
+		}
 		// Lists: always append.
 		d.SuspiciousUserAgents.Substrings = append(d.SuspiciousUserAgents.Substrings, p.SuspiciousUserAgents.Substrings...)
+		d.AutomationUserAgents.Substrings = append(d.AutomationUserAgents.Substrings, p.AutomationUserAgents.Substrings...)
+		d.KnownBots = append(d.KnownBots, p.KnownBots...)
+		d.InjectionMarkers.BodySubstrings = append(d.InjectionMarkers.BodySubstrings, p.InjectionMarkers.BodySubstrings...)
 		d.BrowserHeaders.Hints = append(d.BrowserHeaders.Hints, p.BrowserHeaders.Hints...)
 		d.Toolchain.ReconPaths = append(d.Toolchain.ReconPaths, p.Toolchain.ReconPaths...)
 		d.Toolchain.ProbePaths = append(d.Toolchain.ProbePaths, p.Toolchain.ProbePaths...)

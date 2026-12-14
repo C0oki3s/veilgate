@@ -160,11 +160,11 @@ func TestRegularTimingSignal(t *testing.T) {
 	for i := 0; i < 8; i++ {
 		tr.Record(client, ClientEvent{
 			Timestamp: base.Add(time.Duration(i*3) * time.Second),
-			Path:      "/",
+			Path:      "/page/" + itoaInt(i),
 			Method:    "GET",
 		})
 	}
-	r := httptest.NewRequest("GET", "/", nil)
+	r := httptest.NewRequest("GET", "/page/next", nil)
 	r.Header.Set("User-Agent", "Mozilla/5.0")
 	score := s.Score(client, r)
 	found := false
@@ -252,7 +252,7 @@ func TestNewScannerSignals(t *testing.T) {
 		}
 	})
 
-	t.Run("path_bruteforce fires after many distinct paths", func(t *testing.T) {
+	t.Run("path_bruteforce fires after many distinct not-found paths", func(t *testing.T) {
 		s, tr := newScorer()
 		client := "10.1.0.5"
 		base := time.Now().Add(-30 * time.Second)
@@ -262,6 +262,7 @@ func TestNewScannerSignals(t *testing.T) {
 				Path:      "/path/" + itoaInt(i),
 				Method:    "GET",
 			})
+			tr.RecordStatus(client, 404, "/path/"+itoaInt(i), "GET")
 		}
 		r := httptest.NewRequest("GET", "/path/extra", nil)
 		r.Header.Set("User-Agent", "Mozilla/5.0 (Windows NT 10.0) Chrome/120")

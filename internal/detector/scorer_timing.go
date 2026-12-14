@@ -11,6 +11,12 @@ func (s *Scorer) scoreTiming(events []ClientEvent) Signal {
 	}
 	gaps := make([]float64, 0, len(events)-1)
 	for i := 1; i < len(events); i++ {
+		// Polling one endpoint on a timer (dashboards, notification
+		// checks) is regular by design; only time gaps between different
+		// paths describe how the client explores.
+		if events[i].Path == events[i-1].Path {
+			continue
+		}
 		d := events[i].Timestamp.Sub(events[i-1].Timestamp).Seconds()
 		if d > 0 && d < 60 {
 			gaps = append(gaps, d)

@@ -39,8 +39,11 @@ func (s *Scorer) scoreCookieEcology(state *ClientState) Signal {
 	state.mu.Lock()
 	total := state.RequestsTotal
 	sent := state.CookiesSent
+	authed := state.AuthHeaderSeen
 	state.mu.Unlock()
-	if total < 10 {
+	if total < 10 || authed {
+		// Token-authenticated API clients (mobile apps, SDKs) carry their
+		// session in Authorization, not in a cookie.
 		return Signal{}
 	}
 	if sent == 0 {
@@ -61,10 +64,16 @@ func (s *Scorer) scoreFanout(state *ClientState) Signal {
 	cutoff := time.Now().Add(-1 * time.Minute)
 	seen := make(map[string]struct{}, len(state.Events))
 	for i := len(state.Events) - 1; i >= 0; i-- {
-		if state.Events[i].Timestamp.Before(cutoff) {
+		e := state.Events[i]
+		if e.Timestamp.Before(cutoff) {
 			break
 		}
-		seen[state.Events[i].Path] = struct{}{}
+		// A page load fetches many distinct assets that all exist; only
+		// count browser subresources when they failed.
+		if isSubresourceDest(e.SecFetchDest) && !isMissStatus(e.Status) {
+			continue
+		}
+		seen[e.Path] = struct{}{}
 	}
 	distinct := len(seen)
 	switch {
@@ -115,6 +124,12 @@ func (s *Scorer) scoreBundleMining(state *ClientState) Signal {
 			continue
 		}
 		if !strings.HasPrefix(e.Path, "/api/") {
+			continue
+		}
+		// A single-page app calls many real API routes right after loading
+		// its bundle. Only routes that don't exist (guessed from strings in
+		// the bundle) indicate mining.
+		if !isMissStatus(e.Status) {
 			continue
 		}
 		if _, dup := seen[e.Path]; dup {
