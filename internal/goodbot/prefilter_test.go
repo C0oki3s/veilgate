@@ -141,3 +141,41 @@ func TestOversizedUAKeepsEndAnchors(t *testing.T) {
 		t.Error("tailSensitive classification")
 	}
 }
+
+// CR-4: the 2 KB cut must not split a UTF-8 rune, and U+FFFD literals must
+// not be indexed by the byte-level prefilter.
+func TestCutOnRuneBoundaryAndRuneErrorLiterals(t *testing.T) {
+	emoji := "\U0001F600"
+	pats := []string{"Foo.{3}", `Foo[^\x{1F600}]`, `\x{FFFD}bot`}
+	var cr []rules.DeclaredCrawler
+	for _, p := range pats {
+		cr = append(cr, rules.DeclaredCrawler{Pattern: p})
+	}
+	v, _ := New(&rules.VerifiedBots{Packs: []rules.BotPack{{Source: rules.FeedSource{Name: "t"}, Crawlers: cr}}}, nil)
+	naive := func(ua string) int {
+		for i, p := range pats {
+			if regexp.MustCompile(p).MatchString(ua) {
+				return i
+			}
+		}
+		return -1
+	}
+	for _, ua := range []string{
+		strings.Repeat("x", 2042) + "Foo" + emoji,
+		strings.Repeat("x", 2042) + "Foo" + emoji + " rest of header",
+		"x\xffbot",
+	} {
+		got, want := v.matchDeclared(ua), naive(ua)
+		if got >= 0 && got != want {
+			t.Errorf("len %d: got %d, naive %d (false positive)", len(ua), got, want)
+		}
+		if len(ua) <= maxDeclaredUA && got != want {
+			t.Errorf("short ua %q: got %d, naive %d", ua, got, want)
+		}
+	}
+	// A literal containing U+FFFD is not indexed; the pattern is checked
+	// directly instead.
+	if l := requiredLiteral(`\x{FFFD}bot`); l != "" {
+		t.Errorf("requiredLiteral must not index U+FFFD literals: %q", l)
+	}
+}

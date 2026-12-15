@@ -2,6 +2,7 @@ package goodbot
 
 import (
 	"regexp/syntax"
+	"slices"
 	"unicode/utf8"
 )
 
@@ -29,7 +30,9 @@ func requiredLiteral(pattern string) string {
 func mustContain(re *syntax.Regexp) string {
 	switch re.Op {
 	case syntax.OpLiteral:
-		if re.Flags&syntax.FoldCase != 0 {
+		// U+FFFD in a pattern also matches invalid input bytes, which the
+		// byte-level prefilter cannot see.
+		if re.Flags&syntax.FoldCase != 0 || slices.Contains(re.Rune, utf8.RuneError) {
 			return ""
 		}
 		return string(re.Rune)
@@ -46,7 +49,7 @@ func mustContain(re *syntax.Regexp) string {
 		// Adjacent literal children form one longer literal.
 		best, run := "", ""
 		for _, s := range re.Sub {
-			if s.Op == syntax.OpLiteral && s.Flags&syntax.FoldCase == 0 {
+			if s.Op == syntax.OpLiteral && s.Flags&syntax.FoldCase == 0 && !slices.Contains(s.Rune, utf8.RuneError) {
 				run += string(s.Rune)
 				if len(run) > len(best) {
 					best = run

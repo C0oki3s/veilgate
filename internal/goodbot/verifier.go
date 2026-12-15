@@ -20,6 +20,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/C0oki3s/veilgate/internal/rules"
 )
@@ -247,7 +248,7 @@ func (v *Verifier) matchDeclared(ua string) int {
 	}
 	head, oversized := ua, len(ua) > maxDeclaredUA
 	if oversized {
-		head = ua[:maxDeclaredUA]
+		head = ua[:headCut(ua)]
 	} else {
 		v.uaMu.Lock()
 		if i, ok := v.uaCache[ua]; ok {
@@ -304,15 +305,27 @@ func (v *Verifier) matchDeclared(ua string) int {
 	return idx
 }
 
+// headCut returns maxDeclaredUA moved back to a UTF-8 rune start, so the
+// head never ends in a partial rune (which the regexp engine would read
+// as U+FFFD and could match where the real rune would not).
+func headCut(ua string) int {
+	cut := maxDeclaredUA
+	for i := 0; i < utf8.UTFMax-1 && cut > 0 && !utf8.RuneStart(ua[cut]); i++ {
+		cut--
+	}
+	return cut
+}
+
 // matchWithinHead reports whether re matches ua (longer than
 // maxDeclaredUA) with a match that ends inside the first maxDeclaredUA
 // bytes. The input is extended by tailLookahead real bytes, so end and
 // word-boundary assertions at the cut see the actual next byte, and the
 // window's artificial end lies beyond the accepted range.
 func matchWithinHead(re *regexp.Regexp, ua string) bool {
+	cut := headCut(ua)
 	win := ua[:min(len(ua), maxDeclaredUA+tailLookahead)]
 	for _, loc := range re.FindAllStringIndex(win, -1) {
-		if loc[1] <= maxDeclaredUA {
+		if loc[1] <= cut {
 			return true
 		}
 	}
