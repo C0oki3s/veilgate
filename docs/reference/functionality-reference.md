@@ -970,8 +970,8 @@ iso_forest:
   uncertain classifications).
 - A background goroutine refits the iso-forest every
   `retrain_every_n_events` observations.
-- A miner runs periodically and proposes high-confidence rules into
-  `rules/learned.yaml` for operator promotion.
+- A miner runs periodically and records high-confidence proposals in the
+  `learned_rules` table for operator review (`veilgate learned`).
 
 **See also:** [docs/config/rules/ml.md](../config/rules/ml.md), [docs/how-to/promote-learned-rules.md](../how-to/promote-learned-rules.md).
 

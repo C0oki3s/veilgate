@@ -1,6 +1,8 @@
 package rules
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io/fs"
 	"os"
@@ -217,7 +219,10 @@ type ML struct {
 		MinSupport            int     `yaml:"min_support"`
 		MinPosterior          float64 `yaml:"min_posterior"`
 		AutoPromoteConfidence float64 `yaml:"auto_promote_confidence"`
-		WritePath             string  `yaml:"write_path"`
+		// Deprecated: since v1.2.0 the miner records proposals in the
+		// persist store and never writes YAML. Kept so existing ml.yaml
+		// files still parse; a non-empty value logs a warning.
+		WritePath string `yaml:"write_path"`
 	} `yaml:"miner"`
 
 	// PathRedaction governs how high-entropy URL path segments are scrubbed
@@ -605,51 +610,54 @@ func LoadML(dir string) (*ML, error) {
 	return &m, nil
 }
 
-// LoadLearned reads learned rules from up to two sources and merges them:
-//
-//  1. <dir>/learned.yaml — miner output (operator-reviewed candidates). Optional.
-//  2. <dir>/learned/ subdirectory — one .yaml file per feature family,
-//     shipped via community rules releases or contributed by operators.
-//
-// Both sources use identical YAML structure (`candidates: []`). Active
-// flags from both are honoured; the miner never writes into learned/.
-func LoadLearned(dir string) (*Learned, error) {
-	var merged Learned
+// LearnedPack is one YAML file of learned rules. From v1.2.0 YAML is an
+// interchange format only: packs are synced into the persist store, which
+// is the single runtime source of truth.
+type LearnedPack struct {
+	// Name is the file path relative to the rules directory, with forward
+	// slashes, e.g. "learned/tools/nikto/path-cgi-bin.yaml".
+	Name string
+	// Checksum is the hex SHA-256 of the raw file; an unchanged checksum
+	// lets the sync skip the pack.
+	Checksum   string
+	Candidates []LearnedCandidate
+	// Err is set when the file could not be read or parsed. The pack is
+	// still reported so a sync can leave its existing rules untouched
+	// instead of retiring them as removed.
+	Err error
+}
 
-	// Source 1: root learned.yaml (miner output or hand-edited, optional).
-	raw, err := readOptionalFromDir(dir, "learned.yaml")
+// ParseLearnedPack parses one learned-rules YAML document.
+func ParseLearnedPack(name string, raw []byte) (LearnedPack, error) {
+	var l Learned
+	if err := yaml.Unmarshal(raw, &l); err != nil {
+		return LearnedPack{}, fmt.Errorf("parse %s: %w", name, err)
+	}
+	sum := sha256.Sum256(raw)
+	return LearnedPack{Name: name, Checksum: hex.EncodeToString(sum[:]), Candidates: l.Candidates}, nil
+}
+
+// LoadLearnedPacks reads every .yaml / .yml file under <dir>/learned
+// (recursively, in lexicographic order). A missing directory yields no
+// packs. A file that cannot be read or parsed is returned with Err set;
+// the walk continues.
+func LoadLearnedPacks(dir string) ([]LearnedPack, error) {
+	if dir == "" {
+		return nil, nil
+	}
+	root := filepath.Join(dir, "learned")
+	info, err := os.Stat(root)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
 	if err != nil {
 		return nil, err
 	}
-	if raw != nil {
-		var root Learned
-		if err := yaml.Unmarshal(raw, &root); err != nil {
-			return nil, fmt.Errorf("parse learned.yaml: %w", err)
-		}
-		merged.Candidates = append(merged.Candidates, root.Candidates...)
+	if !info.IsDir() {
+		return nil, fmt.Errorf("%s is not a directory", root)
 	}
-
-	// Source 2: learned/ subdirectory (community + contributed rules).
-	if dir != "" {
-		learnedDir := filepath.Join(dir, "learned")
-		if info, err := os.Stat(learnedDir); err == nil && info.IsDir() {
-			extra, err := loadLearnedDir(learnedDir)
-			if err != nil {
-				return nil, err
-			}
-			merged.Candidates = append(merged.Candidates, extra.Candidates...)
-		}
-	}
-
-	return &merged, nil
-}
-
-// loadLearnedDir reads every .yaml / .yml file under dir (recursively) and
-// merges their candidates lists. Files are visited in lexicographic order
-// within each directory so results are deterministic across runs.
-func loadLearnedDir(dir string) (*Learned, error) {
-	var merged Learned
-	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+	var packs []LearnedPack
+	err = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -660,21 +668,50 @@ func loadLearnedDir(dir string) (*Learned, error) {
 		if !strings.HasSuffix(name, ".yaml") && !strings.HasSuffix(name, ".yml") {
 			return nil
 		}
+		rel, relErr := filepath.Rel(dir, path)
+		if relErr != nil {
+			rel = path
+		}
+		rel = filepath.ToSlash(rel)
 		raw, err := os.ReadFile(path)
 		if err != nil {
-			return fmt.Errorf("read %s: %w", path, err)
+			packs = append(packs, LearnedPack{Name: rel, Err: fmt.Errorf("read %s: %w", path, err)})
+			return nil
 		}
-		var l Learned
-		if err := yaml.Unmarshal(raw, &l); err != nil {
-			return fmt.Errorf("parse %s: %w", path, err)
+		pack, err := ParseLearnedPack(rel, raw)
+		if err != nil {
+			packs = append(packs, LearnedPack{Name: rel, Err: err})
+			return nil
 		}
-		merged.Candidates = append(merged.Candidates, l.Candidates...)
+		packs = append(packs, pack)
 		return nil
 	})
 	if err != nil {
-		return nil, fmt.Errorf("walk learned dir %s: %w", dir, err)
+		return nil, fmt.Errorf("walk learned dir %s: %w", root, err)
 	}
-	return &merged, nil
+	return packs, nil
+}
+
+// LegacyLearnedFile is the pre-v1.2.0 miner output in the rules directory.
+const LegacyLearnedFile = "learned.yaml"
+
+// LoadLegacyLearned reads <dir>/learned.yaml if present. Only its active
+// entries are imported (once per checksum); the file is never written.
+func LoadLegacyLearned(dir string) (*LearnedPack, error) {
+	raw, err := readOptionalFromDir(dir, LegacyLearnedFile)
+	if err != nil || raw == nil {
+		return nil, err
+	}
+	pack, err := ParseLearnedPack(LegacyLearnedFile, raw)
+	if err != nil {
+		return nil, err
+	}
+	return &pack, nil
+}
+
+// MarshalLearned renders candidates in the community pack format.
+func MarshalLearned(cands []LearnedCandidate) ([]byte, error) {
+	return yaml.Marshal(&Learned{Candidates: cands})
 }
 
 // --- Dashboard config types ---

@@ -1,175 +1,128 @@
 # How to promote learned rules
 
-> **Goal:** Take the (feature, bucket) candidates the ML miner has
-> proposed and turn the high-confidence ones into active detection rules
-> — without ever auto-promoting on production.
+> **Goal:** Review the (feature, bucket) rules the ML miner proposes and
+> turn the trustworthy ones into active classifier priors, without
+> auto-promoting on production.
+
+Since v1.2.0, learned rules live in the persist database
+(`persist.path`, usually `/var/lib/veilgate/events.db`). The miner no
+longer writes `learned.yaml`, and every decision is recorded with who made
+it and why. See [learned.md](../config/rules/learned.md) for the data model.
 
 **On this page:**
 
-1. [Where candidates come from](#where-candidates-come-from)
-2. [Step 1 — wait for the miner to fill `learned.yaml`](#step-1--wait-for-the-miner-to-fill-learnedyaml)
-3. [Step 2 — review candidates](#step-2--review-candidates)
-4. [Step 3 — promote one candidate](#step-3--promote-one-candidate)
+1. [Where proposals come from](#where-proposals-come-from)
+2. [Step 1 — wait for proposals](#step-1--wait-for-proposals)
+3. [Step 2 — review](#step-2--review)
+4. [Step 3 — promote or reject](#step-3--promote-or-reject)
 5. [Step 4 — observe the change](#step-4--observe-the-change)
-6. [Demoting a bad candidate](#demoting-a-bad-candidate)
-7. [Related](#related)
+6. [Undoing a decision](#undoing-a-decision)
+7. [Sharing rules](#sharing-rules)
 
-## Where candidates come from
+## Where proposals come from
 
-The ML pipeline:
+1. The detector scores every request and assigns a weak label: `agent` if
+   the score reaches the challenge threshold, `human` if it is 0, and no
+   label otherwise.
+2. The Bayes classifier counts the request's (feature, bucket) pairs per
+   label.
+3. On a timer (default hourly) the miner walks the **observed** counts and
+   records every pair above `min_support` and `min_posterior` as a
+   `proposed` rule. Each pass is a row in `miner_runs`.
+4. Seeds from active rules are never mined, so a prior can't come back as a
+   "discovery".
 
-1. The detector scores every request and emits a weak label —
-   `agent` if score ≥ challenge threshold, `human` if score = 0,
-   abstain otherwise.
-2. The Bayes classifier consumes the label + the (feature, bucket)
-   pairs from the request.
-3. On a timer (default hourly), the miner walks the Bayes posterior
-   and writes (feature, bucket, posterior, support) tuples that pass
-   `min_posterior` and `min_support` thresholds into
-   `rules/learned.yaml`.
-4. Each candidate is `active: false` by default.
+Keep `auto_promote_confidence: 0.0` on production. Weak labels come from the
+rules themselves, so a high posterior is not proof of abuse.
 
-`auto_promote_confidence` exists but should stay at `0.0` on
-production. Surfaces with hand-curated rules don't tolerate surprises.
+## Step 1 — wait for proposals
 
-## Step 1 — wait for the miner to fill `learned.yaml`
+Default cadence is once an hour with `min_support: 200`.
 
-Default cadence is once an hour, requiring `min_support: 200` evidence
-per candidate. Realistic timeline:
-
-| Traffic volume | Time to first candidate |
+| Traffic volume | Time to first proposal |
 | --- | --- |
 | 100 req/sec | a few hours |
 | 10 req/sec | a day |
 | 1 req/sec | a week |
 | < 1 req/sec | likely never; lower `min_support` if you accept more noise |
 
-Check progress:
+```bash
+veilgate learned list -config /etc/veilgate/veilgate.yaml -status proposed
+```
+
+```text
+ID  STATUS    SET BY  SOURCE  KEY  FEATURE   BUCKET     POSTERIOR  SUPPORT  LAST SEEN
+41  proposed  miner   miner   -    ua_token  hexstrike  0.9870     412      2026-12-15T08:00:00Z
+42  proposed  miner   miner   -    method    GET        0.9999     28903    2026-12-15T08:00:00Z
+```
+
+## Step 2 — review
+
+Read row 41 as: *"`ua_token=hexstrike` was seen on 412 weakly labelled
+requests, and 98.7% of them were labelled agent."*
+
+Ask, for each proposal:
+
+- **Would a real visitor ever produce this?** `method=GET` (row 42) is on
+  every browser request. Its high posterior only means scanners send more
+  GETs than browsers do in this sample. Reject it.
+- **Is the support from many clients or one?** A single noisy scanner can
+  produce hundreds of observations.
+- **Is it already covered by a rule?** If `signals.yaml` already flags the
+  UA, promoting adds little.
 
 ```bash
-sudo cat ~/.veilgate/rules/learned.yaml
+veilgate learned show 41 -config /etc/veilgate/veilgate.yaml
+veilgate learned history 41 -config /etc/veilgate/veilgate.yaml
 ```
 
-Or query SQLite directly — both are kept in sync:
+## Step 3 — promote or reject
 
 ```bash
-sudo -u veilgate sqlite3 /var/lib/veilgate/events.db \
-  'SELECT feature, bucket, posterior, support, active
-     FROM rule_candidates
-     ORDER BY posterior DESC
-     LIMIT 20'
+veilgate learned promote 41 -config /etc/veilgate/veilgate.yaml -note "HexStrike AI UA, verified in capture"
+veilgate learned reject  42 -config /etc/veilgate/veilgate.yaml -note "every browser sends GET"
 ```
 
-## Step 2 — review candidates
-
-A typical entry:
-
-```yaml
-candidates:
-  - feature: ua_token
-    bucket: hexstrike
-    posterior: 0.987
-    support: 412
-    active: false
-    proposed_at: 2026-04-22T08:00:00Z
-```
-
-Read it as: *"the `ua_token` feature with bucket value `hexstrike` was
-seen on 412 weakly-labelled events; 98.7 % of those events were
-labelled `agent`."*
-
-For each candidate, ask:
-
-- **Does the bucket name look like an agent fingerprint?**
-  `hexstrike`, `pentestgpt`, `nikto`, `python-httpx` — promote.
-- **Is the bucket a generic browser token?** `mozilla`, `webkit`,
-  `chrome` — do **not** promote. The miner found correlation, not
-  causation, and your weak label is feeding back on itself.
-- **Is the bucket a path n-gram you don't recognize?** Investigate
-  with the events table before promoting. A bucket like
-  `wp-admin/admin-ajax.php` is a fine promotion; a bucket like
-  `assets/<hex>` is a redaction failure — fix `path_redaction.custom`
-  instead.
-- **Is the support large enough?** Anything below 1000 is suggestive,
-  not conclusive. Wait for more evidence on borderline cases.
-
-## Step 3 — promote one candidate
-
-Two ways. Both produce identical end states; pick whichever fits your
-workflow.
-
-### Way A — edit the YAML
-
-```bash
-sudo -u veilgate vim ~/.veilgate/rules/learned.yaml
-# Change `active: false` → `active: true` on the row you want.
-```
-
-The watcher hot-reloads the file. The change lands in the in-memory
-Bayes model immediately. The miner persists the active flag back to
-SQLite on its next tick.
-
-### Way B — flip in SQLite
-
-```bash
-sudo -u veilgate sqlite3 /var/lib/veilgate/events.db \
-  "UPDATE rule_candidates SET active = 1
-   WHERE feature = 'ua_token' AND bucket = 'hexstrike'"
-```
-
-The next miner tick rewrites `learned.yaml` with the active flag set.
-
-Both paths emit an audit-log entry — if you want a clean trail, prefer
-the SQL path because it doesn't require shell access to the rules
-directory.
+Each command writes a `learned_rule_history` row and an `audit_log` entry
+under your `$USER` (override with `-actor`). An operator decision is
+final: the miner and community pack syncs never change it.
 
 ## Step 4 — observe the change
 
+A running proxy applies decisions on the next miner pass or rules reload.
+Active rules become a **seed layer** in the classifier: a bounded prior
+(support capped at 500) that is replaced on every reload, never added to.
+
 ```bash
-# Live signal hits — the new rule should start contributing
-curl -sS http://127.0.0.1:9090/metrics | grep ml_agent_score
+journalctl -u veilgate | grep 'learned rule seeds applied'
 ```
 
-In Grafana:
+Then watch the `ml_agent_score` signal in the dashboard for the affected
+traffic.
 
-```promql
-rate(veilgate_signal_hits_total{signal="ml_agent_score"}[5m])
+## Undoing a decision
+
+| From | Command | To |
+| --- | --- | --- |
+| active | `reject <id>` | rejected |
+| rejected | `promote <id>` or `reopen <id>` | active or proposed |
+| any | `retire <id>` | retired |
+| retired | `reopen <id>` | proposed |
+
+Invalid transitions (for example `promote` on an active rule) exit with
+status 2 and change nothing.
+
+## Sharing rules
+
+Export active rules in the community pack format and contribute them to
+`veilgate-rules/learned/`:
+
+```bash
+veilgate learned export -config /etc/veilgate/veilgate.yaml -status active -out my-rules.yaml
 ```
-
-If the rate climbs visibly after promotion, the rule is working. If
-it doesn't, either the bucket no longer matches recent traffic (the
-attacker rotated tools) or the rule is redundant with an existing
-hand-written rule.
-
-## Demoting a bad candidate
-
-If a promoted rule starts catching legitimate traffic:
-
-1. Set `active: false` in `learned.yaml` (hot-reload picks it up
-   within ~500 ms).
-2. Or:
-   ```sql
-   UPDATE rule_candidates SET active = 0
-   WHERE feature = '<feature>' AND bucket = '<bucket>';
-   ```
-
-The candidate stays in the table — you may want to revisit it after
-investigating the false positive. Delete only if you're certain:
-
-```sql
-DELETE FROM rule_candidates WHERE feature = '<feature>' AND bucket = '<bucket>';
-```
-
-The miner won't re-propose it on the next tick if the underlying
-posterior is below `min_posterior`. If it does re-propose, that's a
-signal — your weak label might be wrong.
 
 ## Related
 
-- [Config: rules/ml.yaml](../config/rules/ml.md)
-- [Model card](../model/README.md) — what the miner is and isn't
-- [How-to: Observe-mode rollout & threshold tuning](observe-and-tune.md)
-
----
-
-*Previous: [Observe-mode rollout & threshold tuning](observe-and-tune.md) · Next: [Handle a Right-to-Erasure (RTBF) request](handle-rtbf.md)*
+- [learned.md](../config/rules/learned.md) — schema and lifecycle
+- [ml.md](../config/rules/ml.md) — miner thresholds
+- [Online ML](../functionalities/online-ml.md)

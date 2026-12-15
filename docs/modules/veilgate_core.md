@@ -249,7 +249,7 @@ Hot reload uses `fsnotify` with a debounce of approximately 500ms. Supported
 hot-reload files: `detector.yaml`, `ip_reputation.yaml`, `tls_fingerprints.yaml`,
 `templates.yaml`, `injection_strategy.yaml`, `payloads.yaml`, `fake_data.yaml`,
 `challenge.yaml`, `ml.yaml`, `dashboard.yaml`, `vulnerabilities.yaml`,
-`learned.yaml`.
+`learned/` packs (re-synced into the persist database).
 
 Files **not** hot-reloaded (require restart): `veilgate.yaml` itself.
 

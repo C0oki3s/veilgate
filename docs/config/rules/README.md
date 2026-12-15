@@ -23,7 +23,7 @@ and validate behavior in `mode: "observe"` before enforcement.
 | `fake_data.yaml` | [fake-data.md](fake-data.md) | `rules.LoadFakeData`, `tarpit.ProfileStore` | hot reload |
 | `vulnerabilities.yaml` | [vulnerabilities.md](vulnerabilities.md) | `rules.LoadVulnerabilities`, `tarpit.Handler` | hot reload |
 | `dashboard.yaml` | [dashboard.md](dashboard.md) | `rules.LoadDashboard`, `telemetry.Dashboard` | hot reload |
-| `learned.yaml` | [learned.md](learned.md) | `rules.LoadLearned`, `ml.Miner` | miner-managed |
+| `learned/` packs | [learned.md](learned.md) | `rules.LoadLearnedPacks`, `learned.Sync` | synced into the database |
 
 ## Override Model
 
@@ -50,8 +50,8 @@ successful parse, the new value is atomically swapped into the runtime holder.
 On parse failure, the old value remains active.
 
 `payloads.yaml` is the main exception: it is compiled into a payload library at
-startup and requires process restart after edits. `learned.yaml` is maintained
-by the ML miner workflow rather than a generic watcher registration.
+startup and requires process restart after edits. Learned rules live in the
+persist database; changes under `learned/` are re-synced into it on reload.
 
 ## Validation
 

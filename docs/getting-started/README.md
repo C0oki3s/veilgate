@@ -38,8 +38,8 @@ docker run -d --name veilgate \
   ghcr.io/c0oki3s/veilgate:latest -config /etc/veilgate/veilgate.yaml
 ```
 
-The image runs as root so the ML miner can always write `learned.yaml` to the
-mounted rules directory without host-side permission changes.
+The rules directory is only read. The ML miner stores learned rules in the
+persist database, so keep `persist.path` on a writable volume.
 
 ## Build From Source
 

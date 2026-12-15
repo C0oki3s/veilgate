@@ -48,7 +48,7 @@ veilgate-rules/
 ├── vulnerabilities.yaml      # Fake vulnerability and route lists
 ├── ml.yaml                   # Online ML settings
 ├── dashboard.yaml            # Dashboard panel layout
-└── learned.yaml              # Promoted community detection rules
+└── learned/                  # Community learned-rule packs (synced into the persist database)
 ```
 
 Each file corresponds to a VeilGate rule subsystem. Files are individually
@@ -195,24 +195,32 @@ payloads:
     comment: "LLM/AI agent prompt injection payload"
 ```
 
-### `learned.yaml`
+### `learned/`
 
-Community-promoted rules discovered by the VeilGate ML miner and reviewed by
-maintainers. These rules follow the same schema as `detector.yaml` but
-represent empirically discovered patterns rather than manually authored ones.
+Community learned-rule packs: (feature, bucket) priors discovered by the
+VeilGate ML miner and reviewed by maintainers. VeilGate syncs every pack into
+its persist database (once per checksum) and seeds the classifier from the
+active entries. A root `learned.yaml` is legacy miner output and is not a
+community file.
 
 ```yaml
-# learned.yaml — promoted community patterns
-# Each entry must include evidence, source, and a maintainer sign-off.
-learned_rules:
-  - id: "LR-0042"
-    signal: "suspicious_path"
-    pattern: "/api/v1/../../etc/passwd"
-    points: 30
-    source: "community contribution, github.com/C0oki3s/veilgate-rules/pull/42"
-    promoted_at: "2026-01-10"
-    promoted_by: "maintainer-handle"
+# learned/tools/nikto/path-cgi-bin.yaml
+candidates:
+  - id: VG-PATH-001
+    feature: path_ngram
+    bucket: /cgi-bin
+    posterior: 0.99
+    support: 120
+    active: true
+    info:
+      name: Nikto CGI probing
+      author: maintainer-handle
+      severity: medium
+      reference: [https://github.com/C0oki3s/veilgate-rules/pull/42]
 ```
+
+Operators produce a pack from their reviewed rules with
+`veilgate learned export -status active -out my-pack.yaml`.
 
 ---
 

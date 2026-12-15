@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/C0oki3s/veilgate/internal/persist"
 	"github.com/C0oki3s/veilgate/internal/rules"
 )
 
@@ -320,44 +321,56 @@ const (
 	knownBadSupport   = 10
 )
 
-// SeedFromLearned primes s's Bayes classifier with active candidates from
-// loaded learned rules. Each active candidate is converted to synthetic
-// observation counts and injected via Bayes.Seed.
+// maxSeedSupport caps how much evidence one learned rule contributes as
+// a prior. Without it a rule mined from 131,502 observations would drown
+// every live observation of the same feature.
+const maxSeedSupport = 500
+
+// ApplySeeds replaces the classifier's seed layer with the given active
+// learned rules. It is idempotent: applying the same rules twice leaves
+// the model unchanged. Duplicate (feature, bucket) pairs from different
+// sources collapse to the one with the most capped support (then the
+// highest posterior), so a pair is never counted twice.
 //
 // posterior and support are optional:
-//   - If both are zero (human-knowledge / tool-fingerprint rule with no
-//     observed traffic), knownBadPosterior=0.99 and knownBadSupport=10
-//     are used — a small but firm agent prior.
-//   - If only posterior is set (and support is zero), support defaults to
-//     knownBadSupport so the value is still contributed.
-//   - If support is set but posterior is zero, the entry is skipped
-//     (posterior=0 would contribute zero agent counts).
+//   - both zero (human-knowledge rule): knownBadPosterior / knownBadSupport;
+//   - posterior only: support defaults to knownBadSupport;
+//   - support without posterior: skipped (it would contribute nothing).
 //
-// Returns the number of candidates seeded.
-func (s *Scorer) SeedFromLearned(candidates []rules.LearnedCandidate) int {
-	seeded := 0
-	for _, c := range candidates {
-		if !c.Active {
-			continue
-		}
-		posterior := c.Posterior
-		support := c.Support
+// Returns the number of (feature, bucket) seeds installed.
+func (s *Scorer) ApplySeeds(active []persist.SeedRule) int {
+	type key struct{ f, b string }
+	best := make(map[key]SeedCount)
+	bestPost := make(map[key]float64)
+	for _, c := range active {
+		posterior, support := c.Posterior, c.Support
 		switch {
 		case posterior == 0 && support == 0:
-			// Human-knowledge rule: no observed data — use synthetic defaults.
-			posterior = knownBadPosterior
-			support = knownBadSupport
+			posterior, support = knownBadPosterior, knownBadSupport
 		case posterior > 0 && support == 0:
-			// Operator specified confidence but no count.
 			support = knownBadSupport
-		case posterior == 0:
-			// Support without posterior — cannot compute meaningful seed.
+		case posterior <= 0:
 			continue
 		}
-		agentCount := int(math.Round(posterior * float64(support)))
-		humanCount := support - agentCount
-		s.bayes.Seed(c.Feature, c.Bucket, agentCount, humanCount)
-		seeded++
+		if posterior > 1 {
+			posterior = 1
+		}
+		if support > maxSeedSupport {
+			support = maxSeedSupport
+		}
+		agent := int(math.Round(posterior * float64(support)))
+		sc := SeedCount{Feature: c.Feature, Bucket: c.Bucket, Agent: agent, Human: support - agent}
+		k := key{c.Feature, c.Bucket}
+		prev, ok := best[k]
+		if !ok || support > prev.Agent+prev.Human || (support == prev.Agent+prev.Human && posterior > bestPost[k]) {
+			best[k] = sc
+			bestPost[k] = posterior
+		}
 	}
-	return seeded
+	entries := make([]SeedCount, 0, len(best))
+	for _, sc := range best {
+		entries = append(entries, sc)
+	}
+	s.bayes.ReplaceSeeds(entries)
+	return len(entries)
 }

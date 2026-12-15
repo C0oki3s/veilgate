@@ -147,22 +147,60 @@ func TestBayesCapConcurrentFlood(t *testing.T) {
 	}
 }
 
-func TestBayesSeedTracksEntries(t *testing.T) {
+func TestBayesReplaceSeedsIsIdempotent(t *testing.T) {
 	b := NewBayes(1.0)
-	b.Seed("ua", "curl", 5, 0)
-	b.Seed("ua", "wget", 3, 2)
-	b.mu.RLock()
-	te := b.totalEntries
-	b.mu.RUnlock()
-	if te != 2 {
-		t.Fatalf("Seed: totalEntries=%d, want 2", te)
+	agent := Vec{Categorical: []Feature{{Name: "ua", Bucket: "curl"}}}
+	human := Vec{Categorical: []Feature{{Name: "ua", Bucket: "firefox"}}}
+	for i := 0; i < 20; i++ {
+		b.Update(human, "human")
 	}
-	// Seeding same bucket again must not double-count.
-	b.Seed("ua", "curl", 1, 0)
-	b.mu.RLock()
-	te = b.totalEntries
-	b.mu.RUnlock()
-	if te != 2 {
-		t.Fatalf("Seed repeat: totalEntries=%d, want still 2", te)
+	b.Update(agent, "agent")
+
+	seeds := []SeedCount{{Feature: "ua", Bucket: "curl", Agent: 50, Human: 0}, {Feature: "ua", Bucket: "wget", Agent: 9, Human: 1}}
+	b.ReplaceSeeds(seeds)
+	first := b.Posterior(agent)
+	b.ReplaceSeeds(seeds)
+	b.ReplaceSeeds(seeds)
+	if got := b.Posterior(agent); got != first {
+		t.Fatalf("reapplying the same seeds changed the model: %v → %v", first, got)
+	}
+	if b.SeedEntries() != 2 {
+		t.Fatalf("seed entries = %d, want 2", b.SeedEntries())
+	}
+
+	// Seeds are a prior on top of observations, not observations.
+	snap := b.Snapshot()
+	if snap.Total != 21 {
+		t.Fatalf("snapshot total = %d, want observed 21", snap.Total)
+	}
+	if _, ok := snap.Counts["ua"]["wget"]; ok {
+		t.Fatal("seed-only bucket leaked into the miner snapshot")
+	}
+	if p := snap.Counts["ua"]["curl"]; p != [2]int{1, 0} {
+		t.Fatalf("observed curl counts = %v, want [1 0]", p)
+	}
+	if p, sup := b.FeatureAgentProb("ua", "curl"); sup != 51 || p < 0.9 {
+		t.Fatalf("FeatureAgentProb(curl) = %v, %d", p, sup)
+	}
+
+	// Clearing the layer restores the observed-only model.
+	b.ReplaceSeeds(nil)
+	if b.SeedEntries() != 0 {
+		t.Fatal("seed layer not cleared")
+	}
+	if p, sup := b.FeatureAgentProb("ua", "wget"); p != 0 || sup != 0 {
+		t.Fatalf("wget after clear = %v, %d", p, sup)
+	}
+}
+
+func TestBayesSeedVocabTracksObservation(t *testing.T) {
+	b := NewBayes(1.0)
+	b.ReplaceSeeds([]SeedCount{{Feature: "ua", Bucket: "curl", Agent: 5}})
+	if b.seedOnlyVocab["ua"] != 1 {
+		t.Fatalf("seed-only vocab = %d, want 1", b.seedOnlyVocab["ua"])
+	}
+	b.Update(Vec{Categorical: []Feature{{Name: "ua", Bucket: "curl"}}}, "agent")
+	if b.seedOnlyVocab["ua"] != 0 || b.vocab["ua"] != 1 {
+		t.Fatalf("after observing curl: seedOnly=%d vocab=%d, want 0 and 1", b.seedOnlyVocab["ua"], b.vocab["ua"])
 	}
 }

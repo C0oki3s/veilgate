@@ -5,7 +5,6 @@ import (
 	"html/template"
 	"log"
 	"net/http"
-	"sort"
 	"time"
 
 	"github.com/C0oki3s/veilgate/internal/persist"
@@ -296,7 +295,7 @@ type RecommenderData struct {
 	Recs       []recommender.SignalRecommendation
 	YAML       string // rendered report YAML ("loading yaml")
 	Err        string
-	Candidates []persist.Candidate // ML rule candidates (correlation fitting)
+	Candidates []persist.LearnedRule // learned rules (miner proposals + community packs)
 }
 
 // handleRecommender runs the ML-based signal recommender against the event
@@ -335,12 +334,8 @@ func (s *Server) handleRecommender(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// ML correlation fitting: surface the current rule candidates.
-	if cands, cErr := s.store.ListAllCandidates(); cErr == nil {
-		sort.Slice(cands, func(i, j int) bool { return cands[i].Posterior > cands[j].Posterior })
-		if len(cands) > 50 {
-			cands = cands[:50]
-		}
+	// Learned rules: active first, then proposals awaiting review.
+	if cands, cErr := s.store.ListLearnedRules(persist.RuleFilter{Limit: 50}); cErr == nil {
 		data.Candidates = cands
 	}
 

@@ -49,7 +49,7 @@ Repository: <https://github.com/C0oki3s/veilgate>
 | `rules/challenge.yaml` | `rules.LoadChallenge` | `challenge.Handler` |
 | `rules/ml.yaml` | `rules.LoadML` | `ml.Scorer`, `ml.Extractor`, `ml.Miner` |
 | `rules/dashboard.yaml` | `rules.LoadDashboard` | `telemetry.Dashboard` |
-| `rules/learned.yaml` | `rules.LoadLearned` | `ml.Miner`, learned rule workflow |
+| `rules/learned/` packs | `rules.LoadLearnedPacks` → `learned.Sync` | `persist` `learned_rules`, `ml.Miner`, `veilgate learned` |
 
 ## Config-To-Code Flow
 

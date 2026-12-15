@@ -43,19 +43,6 @@ type RollupDelta struct {
 	Label   string // "agent" or "human"
 }
 
-// Candidate is one rule candidate emitted by the miner. Active flags
-// and first_seen are persisted across restarts so operator promotions
-// survive even if rules/learned.yaml is deleted.
-type Candidate struct {
-	Feature    string
-	Bucket     string
-	Posterior  float64
-	Support    int
-	Active     bool
-	ProposedAt string
-	FirstSeen  string
-}
-
 // Store is the SQLite-backed event sink and query layer.
 //
 // Writes are async: Record enqueues onto a buffered channel and a single
@@ -132,6 +119,9 @@ func Open(cfg Config) (*Store, error) {
 	pragmas.Add("_pragma", fmt.Sprintf("cache_size=-%d", cfg.WalMB*1024))
 	pragmas.Add("_pragma", "temp_store=MEMORY")
 	pragmas.Add("_pragma", "mmap_size=536870912") // 512 MiB
+	// foreign_keys is per-connection in SQLite; set it in the DSN so
+	// every pooled connection enforces the learned_rules relationships.
+	pragmas.Add("_pragma", "foreign_keys=ON")
 	dsn := "file:" + cfg.Path + "?" + pragmas.Encode()
 
 	db, err := sql.Open("sqlite", dsn)
@@ -148,7 +138,11 @@ func Open(cfg Config) (*Store, error) {
 	if cfg.Path != ":memory:" {
 		_ = os.Chmod(cfg.Path, 0o600)
 	}
-	if err := ensureCandidateColumns(db); err != nil {
+	if _, err := db.Exec(learnedDDL); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("persist: learned ddl: %w", err)
+	}
+	if err := migrateLegacyCandidates(db); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("persist: migrate rule_candidates: %w", err)
 	}
@@ -383,105 +377,6 @@ func (s *Store) RecentFeatures(n int) ([]string, error) {
 		out = append(out, f)
 	}
 	return out, rows.Err()
-}
-
-// UpsertCandidate writes one miner-proposed rule. Preserves the active
-// flag and first_seen timestamp across re-proposals so operator
-// promotions survive subsequent miner ticks.
-func (s *Store) UpsertCandidate(c Candidate) error {
-	now := time.Now().UTC().Format(time.RFC3339)
-	_, err := s.db.Exec(`INSERT INTO rule_candidates
-		(feature, bucket, posterior, support, proposed_at, status, active, first_seen)
-		VALUES (?, ?, ?, ?, ?, 'pending', 0, ?)
-		ON CONFLICT(feature, bucket) DO UPDATE SET
-			posterior   = excluded.posterior,
-			support     = excluded.support,
-			proposed_at = excluded.proposed_at`,
-		c.Feature, c.Bucket, c.Posterior, c.Support, now, now,
-	)
-	return err
-}
-
-// SetCandidateActive flips the active flag on an existing candidate.
-// Called by the miner when it picks up an `active: true` change from a
-// hand-edited learned.yaml, so the flag is durable in SQLite too.
-func (s *Store) SetCandidateActive(feature, bucket string, active bool) error {
-	a := 0
-	if active {
-		a = 1
-	}
-	_, err := s.db.Exec(`UPDATE rule_candidates SET active = ? WHERE feature = ? AND bucket = ?`,
-		a, feature, bucket,
-	)
-	return err
-}
-
-// ListCandidates returns pending rule candidates sorted by posterior DESC.
-// Kept for API compatibility; callers that need the active flag should
-// use ListAllCandidates.
-func (s *Store) ListCandidates() ([]Candidate, error) {
-	return s.queryCandidates(`WHERE status = 'pending' ORDER BY posterior DESC, support DESC`)
-}
-
-// ListAllCandidates returns every candidate including active state and
-// timestamps. Active rows float to the top so operator-promoted entries
-// are easy to spot when rendering learned.yaml.
-func (s *Store) ListAllCandidates() ([]Candidate, error) {
-	return s.queryCandidates(`ORDER BY active DESC, posterior DESC, support DESC`)
-}
-
-func (s *Store) queryCandidates(tail string) ([]Candidate, error) {
-	rows, err := s.db.Query(`SELECT feature, bucket, posterior, support, active,
-		COALESCE(proposed_at, ''), COALESCE(first_seen, proposed_at, '')
-		FROM rule_candidates ` + tail)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []Candidate
-	for rows.Next() {
-		var c Candidate
-		var active int
-		if err := rows.Scan(&c.Feature, &c.Bucket, &c.Posterior, &c.Support, &active, &c.ProposedAt, &c.FirstSeen); err != nil {
-			return nil, err
-		}
-		c.Active = active == 1
-		out = append(out, c)
-	}
-	return out, rows.Err()
-}
-
-// ensureCandidateColumns applies the v2 migration idempotently so
-// pre-v2 databases pick up active/first_seen without manual SQL.
-func ensureCandidateColumns(db *sql.DB) error {
-	rows, err := db.Query(`PRAGMA table_info(rule_candidates)`)
-	if err != nil {
-		return err
-	}
-	have := map[string]bool{}
-	for rows.Next() {
-		var cid int
-		var name, typ string
-		var notnull, pk int
-		var dflt interface{}
-		if err := rows.Scan(&cid, &name, &typ, &notnull, &dflt, &pk); err != nil {
-			rows.Close()
-			return err
-		}
-		have[name] = true
-	}
-	rows.Close()
-	if !have["active"] {
-		if _, err := db.Exec(`ALTER TABLE rule_candidates ADD COLUMN active INTEGER NOT NULL DEFAULT 0`); err != nil {
-			return err
-		}
-	}
-	if !have["first_seen"] {
-		if _, err := db.Exec(`ALTER TABLE rule_candidates ADD COLUMN first_seen TEXT`); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 // PathSample is one row returned by QueryPathSamples.

@@ -86,7 +86,7 @@ plateaus around a few thousand rows and capping bounds fit time.
 ## `miner:`
 
 The rule miner walks the Bayes posterior on a timer and writes
-high-confidence (feature, bucket) pairs to `learned.yaml` for operator
+high-confidence (feature, bucket) pairs to the `learned_rules` table for operator
 review.
 
 | Key | Type | Default |
@@ -96,7 +96,7 @@ review.
 | `min_support` | int | `200` |
 | `min_posterior` | float `[0,1]` | `0.9` |
 | `auto_promote_confidence` | float `[0,1]` | `0.0` (manual review only) |
-| `write_path` | string | `learned.yaml` (resolved relative to `rules_dir`) |
+| `write_path` | string | Deprecated and ignored since v1.2.0: proposals are stored in the persist database |
 
 > **Production guidance.** Keep `auto_promote_confidence` at `0.0`. The
 > miner surfaces correlations, not causation; the operator decides
@@ -132,7 +132,7 @@ Bad regexes are silently dropped at startup - verify in the journal
 log immediately after a config change.
 
 > **Privacy.** Redaction protects the persisted feature store
-> (`learned.yaml`, `features_rollup` table). The hot path's in-memory
+> (`learned_rules`, `features_rollup` tables). The hot path's in-memory
 > Bayes counts go through the same redaction. Disabling redaction is
 > only appropriate in a private research environment.
 
@@ -163,7 +163,6 @@ miner:
   min_support: 200
   min_posterior: 0.9
   auto_promote_confidence: 0.0
-  write_path: learned.yaml
 
 path_redaction:
   enabled: true
@@ -176,7 +175,7 @@ path_redaction:
 - [How-to: Observe-mode rollout](../../how-to/observe-and-tune.md)
 - [How-to: Promote learned rules](../../how-to/promote-learned-rules.md)
 - [`rules/detector.yaml`](detector.md) - rule-based scorer
-- [`rules/learned.yaml`](learned.md) - miner candidate output
+- [Learned rules](learned.md) - miner proposals, community packs and the review workflow
 
 ---
 

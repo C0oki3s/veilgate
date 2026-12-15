@@ -48,7 +48,7 @@ when adding code or changing runtime behavior.
 | `rules/challenge.yaml` | `rules.LoadChallenge` | [Module veilgate_challenge](../modules/veilgate_challenge.md) | Yes |
 | `rules/ml.yaml` | `rules.LoadML` | [Module veilgate_ml](../modules/veilgate_ml.md) | Yes |
 | `rules/dashboard.yaml` | `rules.LoadDashboard` | [Module veilgate_metrics](../modules/veilgate_metrics.md) | Yes |
-| `rules/learned.yaml` | `ml.Miner` / `rules.LoadLearned` | [Module veilgate_ml](../modules/veilgate_ml.md) | Miner-managed |
+| `rules/learned/` packs | `learned.Sync` / `ml.Miner` → `learned_rules` | [Learned rules](../config/rules/learned.md) | Synced into the database |
 
 ## Current Explicit Gaps
 

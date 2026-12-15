@@ -1,7 +1,8 @@
 // Package persist is the SQLite-backed event store. It replaces the
 // append-only JSONL capture with something the ML subsystem can actually
-// query. Schema is kept small on purpose: three tables — events,
-// features_rollup, rule_candidates — each with an obvious access pattern.
+// query. Core tables: events and features_rollup for the ML subsystem,
+// audit_log, tarpit_canaries, signal_suggestions, and (v5) the learned
+// rule tables defined in learnedDDL.
 package persist
 
 // ddl is the canonical schema. Applied in one shot on first open; version
@@ -40,20 +41,6 @@ CREATE TABLE IF NOT EXISTS features_rollup (
 	updated_at   TEXT    NOT NULL,
 	PRIMARY KEY (feature, bucket)
 );
-
-CREATE TABLE IF NOT EXISTS rule_candidates (
-	id          INTEGER PRIMARY KEY AUTOINCREMENT,
-	feature     TEXT    NOT NULL,
-	bucket      TEXT    NOT NULL,
-	posterior   REAL    NOT NULL,
-	support     INTEGER NOT NULL,
-	proposed_at TEXT    NOT NULL,
-	status      TEXT    NOT NULL DEFAULT 'pending',
-	active      INTEGER NOT NULL DEFAULT 0,
-	first_seen  TEXT
-);
-CREATE UNIQUE INDEX IF NOT EXISTS idx_cand_feat_bucket ON rule_candidates(feature, bucket);
-CREATE INDEX IF NOT EXISTS idx_cand_active ON rule_candidates(active);
 
 -- v3: audit_log. Append-only. Hash chain in (prev_hash, hash) so a
 -- downstream verifier can detect deletions or rewrites.
@@ -103,6 +90,97 @@ CREATE TABLE IF NOT EXISTS signal_suggestions (
 CREATE INDEX IF NOT EXISTS idx_suggestions_confidence ON signal_suggestions(confidence DESC);
 `
 
-// v4 adds signal_suggestions on top of v3. Purely additive — IF NOT EXISTS
-// DDL handles existing databases without any ALTER TABLE.
-const schemaVersion = 4
+// learnedDDL (v5) replaces rules/learned.yaml and the old rule_candidates
+// table with normalized tables: every learned rule belongs to a source,
+// carries a constrained status, and has an append-only history. YAML is
+// only an import/export format from v5 on.
+const learnedDDL = `
+CREATE TABLE IF NOT EXISTS rule_sources (
+	id          INTEGER PRIMARY KEY,
+	kind        TEXT    NOT NULL CHECK (kind IN ('miner','community','operator','legacy_import')),
+	name        TEXT    NOT NULL CHECK (length(name) > 0),
+	checksum    TEXT,
+	synced_at   TEXT,
+	created_at  TEXT    NOT NULL,
+	UNIQUE (kind, name)
+);
+
+CREATE TABLE IF NOT EXISTS miner_runs (
+	id             INTEGER PRIMARY KEY,
+	started_at     TEXT    NOT NULL,
+	finished_at    TEXT,
+	status         TEXT    NOT NULL CHECK (status IN ('running','ok','failed')),
+	min_support    INTEGER NOT NULL CHECK (min_support >= 0),
+	min_posterior  REAL    NOT NULL CHECK (min_posterior BETWEEN 0 AND 1),
+	observed_total INTEGER NOT NULL CHECK (observed_total >= 0),
+	proposed       INTEGER NOT NULL DEFAULT 0 CHECK (proposed >= 0),
+	refreshed      INTEGER NOT NULL DEFAULT 0 CHECK (refreshed >= 0),
+	auto_promoted  INTEGER NOT NULL DEFAULT 0 CHECK (auto_promoted >= 0),
+	error          TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_miner_runs_started ON miner_runs(started_at);
+
+CREATE TABLE IF NOT EXISTS learned_rules (
+	id                INTEGER PRIMARY KEY,
+	source_id         INTEGER NOT NULL REFERENCES rule_sources(id) ON DELETE RESTRICT,
+	rule_key          TEXT,
+	feature           TEXT    NOT NULL CHECK (length(feature) > 0),
+	bucket            TEXT    NOT NULL,
+	status            TEXT    NOT NULL CHECK (status IN ('proposed','active','rejected','retired')),
+	status_set_by     TEXT    NOT NULL CHECK (status_set_by IN ('miner','sync','operator')),
+	posterior         REAL    NOT NULL CHECK (posterior BETWEEN 0 AND 1),
+	support           INTEGER NOT NULL CHECK (support >= 0),
+	name              TEXT,
+	author            TEXT,
+	severity          TEXT    CHECK (severity IS NULL OR severity IN ('info','low','medium','high','critical')),
+	description       TEXT,
+	impact            TEXT,
+	remediation       TEXT,
+	first_seen_at     TEXT    NOT NULL,
+	last_seen_at      TEXT    NOT NULL,
+	status_changed_at TEXT    NOT NULL,
+	last_run_id       INTEGER REFERENCES miner_runs(id) ON DELETE SET NULL,
+	UNIQUE (source_id, feature, bucket)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_learned_rule_key ON learned_rules(source_id, rule_key) WHERE rule_key IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_learned_status ON learned_rules(status, feature);
+CREATE INDEX IF NOT EXISTS idx_learned_run ON learned_rules(last_run_id);
+
+CREATE TABLE IF NOT EXISTS learned_rule_tags (
+	rule_id INTEGER NOT NULL REFERENCES learned_rules(id) ON DELETE CASCADE,
+	tag     TEXT    NOT NULL CHECK (length(tag) > 0),
+	PRIMARY KEY (rule_id, tag)
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS learned_rule_refs (
+	rule_id INTEGER NOT NULL REFERENCES learned_rules(id) ON DELETE CASCADE,
+	url     TEXT    NOT NULL CHECK (length(url) > 0),
+	PRIMARY KEY (rule_id, url)
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS learned_rule_metadata (
+	rule_id INTEGER NOT NULL REFERENCES learned_rules(id) ON DELETE CASCADE,
+	key     TEXT    NOT NULL CHECK (length(key) > 0),
+	value   TEXT    NOT NULL,
+	PRIMARY KEY (rule_id, key)
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS learned_rule_history (
+	id          INTEGER PRIMARY KEY,
+	rule_id     INTEGER NOT NULL REFERENCES learned_rules(id) ON DELETE CASCADE,
+	ts          TEXT    NOT NULL,
+	actor       TEXT    NOT NULL CHECK (length(actor) > 0),
+	action      TEXT    NOT NULL CHECK (action IN ('proposed','imported','promoted','rejected','retired','reopened')),
+	from_status TEXT    CHECK (from_status IS NULL OR from_status IN ('proposed','active','rejected','retired')),
+	to_status   TEXT    NOT NULL CHECK (to_status IN ('proposed','active','rejected','retired')),
+	posterior   REAL,
+	support     INTEGER,
+	run_id      INTEGER REFERENCES miner_runs(id) ON DELETE SET NULL,
+	note        TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_learned_history_rule ON learned_rule_history(rule_id, id);
+`
+
+// schemaVersion 5 adds the learned rule tables and retires
+// rule_candidates (migrated by migrateLegacyCandidates).
+const schemaVersion = 5

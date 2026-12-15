@@ -3,12 +3,10 @@ package ml
 import (
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
-	"gopkg.in/yaml.v3"
-
+	"github.com/C0oki3s/veilgate/internal/persist"
 	"github.com/C0oki3s/veilgate/internal/rules"
 )
 
@@ -18,149 +16,146 @@ func buildMinerConfig(minSupport int, minPost, autoPromote float64) *rules.Holde
 	m.Miner.MinSupport = minSupport
 	m.Miner.MinPosterior = minPost
 	m.Miner.AutoPromoteConfidence = autoPromote
-	m.Miner.WritePath = "learned.yaml"
 	return rules.NewHolder(m)
 }
 
-func TestMinerWritesCandidatesAboveThreshold(t *testing.T) {
-	dir := t.TempDir()
-
-	b := NewBayes(1.0)
-	// Drive a strong agent signal on one bucket.
-	agent := Vec{Categorical: []Feature{{Name: "ua", Bucket: "nikto"}}}
-	for i := 0; i < 50; i++ {
-		b.Update(agent, "agent")
+func newMinerStore(t *testing.T) *persist.Store {
+	t.Helper()
+	s, err := persist.Open(persist.Config{Path: filepath.Join(t.TempDir(), "events.db"), QueueSize: 8})
+	if err != nil {
+		t.Fatal(err)
 	}
-	// And a benign bucket that should be filtered out by the posterior gate.
+	t.Cleanup(func() { s.Close() })
+	return s
+}
+
+func minerRules(t *testing.T, s *persist.Store) map[string]persist.LearnedRule {
+	t.Helper()
+	rs, err := s.ListLearnedRules(persist.RuleFilter{SourceKind: persist.SourceMiner})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := make(map[string]persist.LearnedRule, len(rs))
+	for _, r := range rs {
+		out[r.Feature+"="+r.Bucket] = r
+	}
+	return out
+}
+
+func TestMinerRecordsProposalsAboveThreshold(t *testing.T) {
+	s := newMinerStore(t)
+	b := NewBayes(1.0)
+	agent := Vec{Categorical: []Feature{{Name: "ua", Bucket: "nikto"}}}
 	human := Vec{Categorical: []Feature{{Name: "ua", Bucket: "firefox"}}}
 	for i := 0; i < 50; i++ {
+		b.Update(agent, "agent")
 		b.Update(human, "human")
 	}
 
-	m := NewMiner(b, buildMinerConfig(10, 0.9, 0), nil, dir)
+	m := NewMiner(b, buildMinerConfig(10, 0.9, 0), s)
+	var after []persist.MinerRunResult
+	m.AfterTick = func(r persist.MinerRunResult) { after = append(after, r) }
 	if err := m.Tick(); err != nil {
 		t.Fatalf("Tick: %v", err)
 	}
 
-	data, err := os.ReadFile(filepath.Join(dir, "learned.yaml"))
-	if err != nil {
-		t.Fatalf("read learned.yaml: %v", err)
+	got := minerRules(t, s)
+	if r, ok := got["ua=nikto"]; !ok || r.Status != persist.RuleProposed {
+		t.Fatalf("nikto proposal missing or wrong status: %+v", got)
 	}
-	if !strings.Contains(string(data), "nikto") {
-		t.Fatalf("learned.yaml missing agent bucket:\n%s", string(data))
+	if _, ok := got["ua=firefox"]; ok {
+		t.Fatal("human bucket must be filtered by the posterior gate")
 	}
-	if strings.Contains(string(data), "firefox") {
-		t.Fatalf("learned.yaml should have filtered out human bucket:\n%s", string(data))
-	}
-
-	var doc rules.Learned
-	// Trim header comment — yaml.Unmarshal handles it but verify parse round-trip.
-	if err := yaml.Unmarshal(data, &doc); err != nil {
-		t.Fatalf("parse learned.yaml: %v", err)
-	}
-	if len(doc.Candidates) == 0 {
-		t.Fatalf("expected at least one candidate")
-	}
-	for _, c := range doc.Candidates {
-		if c.Active {
-			t.Fatalf("auto-promote disabled but got active candidate %+v", c)
-		}
-	}
-}
-
-func TestMinerPreservesOperatorActiveFlag(t *testing.T) {
-	dir := t.TempDir()
-	// Pre-seed learned.yaml with an active candidate.
-	prior := rules.Learned{Candidates: []rules.LearnedCandidate{
-		{Feature: "ua", Bucket: "nikto", Posterior: 0.99, Support: 100, Active: true},
-	}}
-	buf, _ := yaml.Marshal(&prior)
-	if err := os.WriteFile(filepath.Join(dir, "learned.yaml"), buf, 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	b := NewBayes(1.0)
-	agent := Vec{Categorical: []Feature{{Name: "ua", Bucket: "nikto"}}}
-	for i := 0; i < 30; i++ {
-		b.Update(agent, "agent")
-	}
-	m := NewMiner(b, buildMinerConfig(5, 0.9, 0), nil, dir)
-	if err := m.Tick(); err != nil {
-		t.Fatalf("Tick: %v", err)
-	}
-
-	data, err := os.ReadFile(filepath.Join(dir, "learned.yaml"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var doc rules.Learned
-	if err := yaml.Unmarshal(data, &doc); err != nil {
-		t.Fatal(err)
-	}
-	found := false
-	for _, c := range doc.Candidates {
-		if c.Feature == "ua" && c.Bucket == "nikto" {
-			found = true
-			if !c.Active {
-				t.Fatalf("operator-active flag was dropped on rewrite: %+v", c)
-			}
-		}
-	}
-	if !found {
-		t.Fatalf("candidate missing after tick:\n%s", string(data))
+	if len(after) != 1 || after[0].Proposed != 1 {
+		t.Fatalf("AfterTick calls: %+v", after)
 	}
 }
 
 func TestMinerAutoPromoteAboveThreshold(t *testing.T) {
-	dir := t.TempDir()
+	s := newMinerStore(t)
 	b := NewBayes(1.0)
 	agent := Vec{Categorical: []Feature{{Name: "ua", Bucket: "nikto"}}}
 	for i := 0; i < 100; i++ {
 		b.Update(agent, "agent")
 	}
-	m := NewMiner(b, buildMinerConfig(10, 0.9, 0.9), nil, dir)
-	if err := m.Tick(); err != nil {
-		t.Fatalf("Tick: %v", err)
-	}
-	data, _ := os.ReadFile(filepath.Join(dir, "learned.yaml"))
-	var doc rules.Learned
-	if err := yaml.Unmarshal(data, &doc); err != nil {
+	if err := NewMiner(b, buildMinerConfig(10, 0.9, 0.9), s).Tick(); err != nil {
 		t.Fatal(err)
 	}
-	if len(doc.Candidates) == 0 || !doc.Candidates[0].Active {
-		t.Fatalf("auto-promote did not mark candidate active: %+v", doc.Candidates)
+	if r := minerRules(t, s)["ua=nikto"]; r.Status != persist.RuleActive {
+		t.Fatalf("auto-promote did not activate: %+v", r)
 	}
 }
 
-func TestMinerDisabledNoWrite(t *testing.T) {
-	dir := t.TempDir()
+func TestMinerNeverMinesSeeds(t *testing.T) {
+	s := newMinerStore(t)
 	b := NewBayes(1.0)
-	b.Update(Vec{Categorical: []Feature{{Name: "ua", Bucket: "x"}}}, "agent")
+	// Only a seed for wget; observed traffic is about curl.
+	b.ReplaceSeeds([]SeedCount{{Feature: "ua", Bucket: "wget", Agent: 500}})
+	for i := 0; i < 30; i++ {
+		b.Update(Vec{Categorical: []Feature{{Name: "ua", Bucket: "curl"}}}, "agent")
+	}
+	if err := NewMiner(b, buildMinerConfig(5, 0.9, 0), s).Tick(); err != nil {
+		t.Fatal(err)
+	}
+	got := minerRules(t, s)
+	if _, ok := got["ua=wget"]; ok {
+		t.Fatal("a seed must never be re-proposed as a miner discovery")
+	}
+	if r := got["ua=curl"]; r.Support != 30 {
+		t.Fatalf("curl support = %d, want the 30 observations only", r.Support)
+	}
+}
 
-	m := &rules.ML{Enabled: true} // miner.enabled stays false
-	holder := rules.NewHolder(m)
-	mn := NewMiner(b, holder, nil, dir)
-	if err := mn.Tick(); err != nil {
+func TestMinerNeverWritesYAML(t *testing.T) {
+	dir := t.TempDir()
+	s := newMinerStore(t)
+	b := NewBayes(1.0)
+	for i := 0; i < 20; i++ {
+		b.Update(Vec{Categorical: []Feature{{Name: "ua", Bucket: "nikto"}}}, "agent")
+	}
+	cfg := buildMinerConfig(5, 0.9, 0)
+	cfg.Load().Miner.WritePath = filepath.Join(dir, "learned.yaml") // deprecated, ignored
+	if err := NewMiner(b, cfg, s).Tick(); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "learned.yaml")); !os.IsNotExist(err) {
-		t.Fatalf("learned.yaml should not exist when miner disabled")
+		t.Fatal("the miner must not write learned.yaml")
 	}
 }
 
-func TestMinerNilConfigNoWrite(t *testing.T) {
-	dir := t.TempDir()
+func TestMinerDisabledOrUnconfiguredIsNoop(t *testing.T) {
 	b := NewBayes(1.0)
 	b.Update(Vec{Categorical: []Feature{{Name: "ua", Bucket: "x"}}}, "agent")
 
-	mn := NewMiner(b, rules.NewHolder[rules.ML](nil), nil, dir)
-	if got := mn.interval(); got != time.Hour {
+	s := newMinerStore(t)
+	if err := NewMiner(b, rules.NewHolder(&rules.ML{Enabled: true}), s).Tick(); err != nil {
+		t.Fatal(err)
+	}
+	nilCfg := NewMiner(b, rules.NewHolder[rules.ML](nil), s)
+	if got := nilCfg.interval(); got != time.Hour {
 		t.Fatalf("interval() = %s, want %s", got, time.Hour)
 	}
-	if err := mn.Tick(); err != nil {
+	if err := nilCfg.Tick(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(dir, "learned.yaml")); !os.IsNotExist(err) {
-		t.Fatalf("learned.yaml should not exist when miner config is nil")
+	if err := NewMiner(b, buildMinerConfig(1, 0.5, 0), nil).Tick(); err != nil {
+		t.Fatal(err)
+	}
+	if len(minerRules(t, s)) != 0 {
+		t.Fatal("a disabled or unconfigured miner must not record anything")
+	}
+}
+
+func TestProposalsOrdering(t *testing.T) {
+	snap := Snapshot{Total: 1, Counts: map[string]map[string][2]int{
+		"ua":   {"a": {100, 0}, "b": {50, 0}, "c": {5, 5}},
+		"path": {"/x": {100, 0}},
+	}}
+	got := Proposals(snap, 10, 0.9)
+	if len(got) != 3 {
+		t.Fatalf("proposals = %+v", got)
+	}
+	if got[0].Feature != "path" || got[1].Bucket != "a" || got[2].Bucket != "b" {
+		t.Fatalf("ordering = %+v", got)
 	}
 }

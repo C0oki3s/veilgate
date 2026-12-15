@@ -97,7 +97,7 @@ Index: [config/](config/README.md)
 |  | [`fake_data.yaml`](config/rules/fake-data.md) |
 |  | [`vulnerabilities.yaml`](config/rules/vulnerabilities.md) |
 |  | [`dashboard.yaml`](config/rules/dashboard.md) |
-|  | [`learned.yaml`](config/rules/learned.md) |
+|  | [Learned rules](config/rules/learned.md) |
 
 ## Documentation Policy
 

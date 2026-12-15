@@ -73,7 +73,7 @@ points for your own auditor conversation.
   limitations.
 - The classifier is purely additive (gated by a confidence floor) —
   never the sole basis for a decision.
-- Operator review is required to promote `learned.yaml` candidates.
+- Operator review is required to promote learned-rule proposals (`veilgate learned promote`).
 
 ## Configuration for an audit-friendly install
 
@@ -137,9 +137,10 @@ Ship the JSONL file to your SIEM via your existing collector
 - **The audit chain restarts cleanly across reboots** — the next entry
   references the previous chain head. A gap means a chain restart, not
   necessarily tampering.
-- **`learned.yaml` is operator-owned**. The miner writes candidates;
-  operators promote them. Auditors who ask "how do we know the rules
-  haven't drifted" want to see the promotion entries in the audit log.
+- **Learned rules are operator-owned**. The miner proposes; operators
+  promote or reject with `veilgate learned`. Every decision is a
+  `learned_rule_history` row and a hash-chained `audit_log` entry, which is
+  what auditors asking "how do we know the rules haven't drifted" want.
 - **The capture file, when enabled, is in scope for any data-protection
   framework you operate under.** Default is off. If you turn it on for
   research, keep it in a quarantined environment with the same data

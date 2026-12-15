@@ -1,51 +1,77 @@
-# `rules/learned.yaml` and `rules/learned/`
+# Learned rules (`learned_rules` and `rules/learned/`)
 
-Syntax:  learned rule candidate file (flat) or per-feature directory  
-Default: `candidates: []`  
-Context: ML miner workflow, community rules distribution
+Syntax:  community packs in `<rules_dir>/learned/**.yaml`; runtime state in the persist database
+Default: no learned rules
+Context: ML miner, community rules distribution, `veilgate learned`
 
-VeilGate maintains learned candidate rules in two complementary locations:
+Since v1.2.0 the persist database (`persist.path`) is the **only runtime
+source of truth** for learned rules. YAML is an interchange format:
 
-| Location | Owner | Purpose |
+| Where | Owner | Role |
 | --- | --- | --- |
-| `<rules_dir>/learned.yaml` | ML miner | Local operator candidates, regenerated each miner tick |
-| `<rules_dir>/learned/<feature>.yaml` | Community / operator | Pre-reviewed rules distributed via `veilgate update-rules` |
+| `learned_rules` table | VeilGate | Every rule with its source, status, history and the run that last saw it |
+| `<rules_dir>/learned/**.yaml` | Community / operator | Pre-reviewed packs, **synced into** the database at startup and on change (once per checksum) |
+| `<rules_dir>/learned.yaml` | Legacy (≤ v1.1.9 miner output) | Read once: its `active: true` entries are imported as operator decisions; never written |
+| `veilgate learned export` | Operator | Produces a pack from database rules for sharing |
 
-Both locations share the same YAML structure (`candidates: []`). `LoadLearned`
-merges them at startup and on hot-reload. Active candidates from both sources
-seed the Bayes classifier via `Scorer.SeedFromLearned` so that community rules
-take effect immediately — before the local burn-in period fills from live traffic.
+The miner records proposals in the database and **never writes into the rules
+directory**, so a rules git checkout stays clean and `update-rules` never
+conflicts with miner output.
 
-The miner **only** writes `learned.yaml` (root file). It never touches `learned/`.
-Community rules files in `learned/` are static, human-reviewed, and distributed
-as part of a release ZIP via `veilgate update-rules`.
+Learned rules require `persist.enabled: true`. Without persistence the miner
+and learned-rule seeding are inactive.
 
-## Directory Layout
+## Data model
+
+```text
+rule_sources (kind, name, checksum)          miner | community | operator | legacy_import
+   └─< learned_rules (feature, bucket, status, status_set_by, posterior, support, …)
+          ├─< learned_rule_tags / learned_rule_refs / learned_rule_metadata
+          ├─< learned_rule_history (actor, action, from → to, note, run_id)
+          └── last_run_id → miner_runs (thresholds, observed_total, counts, status)
+```
+
+Foreign keys are enforced (`PRAGMA foreign_keys=ON`), statuses and severities
+are CHECK-constrained, and a source that still owns rules cannot be deleted.
+The full schema is in
+[`internal/persist/schema.go`](../../../internal/persist/schema.go) and the
+design is in
+[learned-rules-and-ml-roadmap.md](../../design/learned-rules-and-ml-roadmap.md).
+
+### Lifecycle
+
+| Status | Meaning | Seeds the classifier |
+| --- | --- | --- |
+| `proposed` | Found by the miner or shipped inactive in a pack; awaiting review | no |
+| `active` | Promoted by an operator, a pack, or (if enabled) miner auto-promotion | yes |
+| `rejected` | Operator decided it is not agent evidence | no |
+| `retired` | Removed from its pack, or retired by an operator | no |
+
+`status_set_by` records who last decided: `miner`, `sync` or `operator`. The
+miner and pack syncs never override an `operator` decision. A rule removed
+from its pack is retired and follows the pack again if it reappears.
+
+### Seeding
+
+Active rules form a **seed layer** in the Bayes classifier:
+
+- the layer is **replaced** on every reload, miner pass and sync, never
+  added to, so reloading twice leaves the model unchanged;
+- one prior per (feature, bucket), even when several sources contain it;
+- support is capped at 500 so a prior cannot drown live evidence;
+- the miner mines observed counts only, so a seed is never re-proposed.
+
+## Directory layout
 
 ```text
 ~/.veilgate/rules/
-├── learned.yaml              ← miner output (auto-managed)
 └── learned/
-    ├── ua_token.yaml         ← community: user-agent bucket rules
-    ├── path_ngram.yaml       ← community: URL path n-gram rules
-    ├── ja4_prefix.yaml       ← community: JA4 TLS fingerprint rules
-    ├── header_set_id.yaml    ← community: HTTP header combination rules
-    ├── timing_bucket.yaml    ← community: inter-request timing rules
-    └── method.yaml           ← community: HTTP method anomaly rules
+    ├── automation/empty-ua.yaml      ← community pack
+    ├── tools/nikto/path-cgi-bin.yaml ← community pack
+    └── …
 ```
 
-## Example
-
-**`learned.yaml`** (miner-managed, do not edit the full list):
-```yaml
-candidates:
-  - feature: ua_token
-    bucket: python-requests
-    posterior: 0.98
-    support: 47
-    active: false
-    proposed_at: "2026-05-16T10:00:00Z"
-```
+## Pack example
 
 **`learned/ua_token.yaml`** (community-distributed, pre-reviewed, with full metadata):
 ```yaml
@@ -278,51 +304,39 @@ ready-to-review YAML entry consistent with the community schema.
 
 You never compute or invent these values. The **ML miner produces them automatically** from live traffic. Here are all the ways to read them:
 
-### Source 1 — `learned.yaml` (easiest)
+### Source 1 — `veilgate learned` (easiest)
 
-The miner writes `posterior` and `support` directly into `learned.yaml` every hour (configurable). Just open the file:
+The miner records `posterior` and `support` for every proposal each pass
+(hourly by default):
 
 ```bash
-cat ~/.veilgate/rules/learned.yaml
+veilgate learned list -config /etc/veilgate/veilgate.yaml -status proposed
 ```
 
-Output:
-```yaml
-candidates:
-  - feature: ua_token
-    bucket: python-requests
-    posterior: 0.98
-    support: 312
-    active: false
-    proposed_at: "2026-05-16T10:00:00Z"
+```text
+ID  STATUS    SET BY  SOURCE  KEY  FEATURE   BUCKET           POSTERIOR  SUPPORT  LAST SEEN
+12  proposed  miner   miner   -    ua_token  python-requests  0.9823     312      2026-05-16T10:00:00Z
 ```
 
 `posterior` is the Bayesian estimate $P(\text{agent} \mid \text{bucket})$ computed as:
 
 $$\text{posterior} = \frac{\text{agentCount} + 1}{\text{agentCount} + \text{humanCount} + 2}$$
 
-The `+1` / `+2` are Beta(1,1) prior smoothing terms. `support` = `agentCount + humanCount`.
+The `+1` / `+2` are Beta(1,1) prior smoothing terms. `support` = `agentCount + humanCount`
+over **observed** traffic only; seeds from active rules are never included.
 
-### Source 2 — SQLite `rule_candidates` table (most detail)
-
-The miner also mirrors every candidate into the event store so the values survive even if `learned.yaml` is deleted:
+### Source 2 — SQL (most detail)
 
 ```bash
-sqlite3 ~/.veilgate/events.db \
-  'SELECT feature, bucket, round(posterior,4) AS p, support, active
-     FROM rule_candidates
-     ORDER BY posterior DESC
-     LIMIT 20'
+sqlite3 -readonly /var/lib/veilgate/events.db \
+  "SELECT r.id, s.kind, r.feature, r.bucket, round(r.posterior,4) AS p, r.support, r.status, r.last_run_id
+     FROM learned_rules r JOIN rule_sources s ON s.id = r.source_id
+    ORDER BY r.posterior DESC LIMIT 20"
 ```
 
-```
-feature     bucket                  p       support  active
-----------  ----------------------  ------  -------  ------
-ua_token    python-requests         0.9823  312      0
-ua_token    python-httpx/0.27       0.9701  188      0
-path_ngram  .git/config             0.9988   47      1
-ja4_prefix  t13d1516h2_             0.9500   89      0
-```
+Each miner pass is a row in `miner_runs` with its thresholds and counts; a
+rule whose `last_run_id` is older than the latest run was not re-confirmed by
+it.
 
 ### Source 3 — Prometheus metrics (real-time, no disk access)
 
@@ -334,7 +348,7 @@ This gives the total number of candidates above threshold — useful for CI heal
 
 ### Source 4 — `go run ./cmd/mlsmoke` (offline validation)
 
-Runs the production Bayes + miner stack against a scripted agent/human traffic mix and prints `learned.yaml`. Use it to test rule thresholds before touching a live deployment:
+Runs the production Bayes + miner stack against a scripted agent/human traffic mix and prints the recorded proposals. Use it to test rule thresholds before touching a live deployment:
 
 ```bash
 go run ./cmd/mlsmoke
@@ -353,25 +367,27 @@ The miner fires once per `interval_minutes` (default 60) and only surfaces a buc
 | 1 req/s | ~1 week |
 | < 1 req/s | lower `min_support` in `ml.yaml`, or never |
 
-Once a candidate appears in `learned.yaml` with values you trust — high `posterior` (≥ 0.95) and meaningful `support` (≥ 30 after you've reviewed the traffic sample) — copy those exact numbers into your community rule. **Do not guess or round them.**
+Once a proposal appears with values you trust — high `posterior` (≥ 0.95) and meaningful `support` (≥ 30 after you've reviewed the traffic sample) — copy those exact numbers into your community rule. **Do not guess or round them.**
 
 
 
-When `active: true`, a candidate is converted to synthetic Bayes counts at startup:
+An active rule is converted to synthetic counts in the classifier's seed layer:
 
 ```
+support    = min(support, 500)
 agentCount = round(posterior × support)
 humanCount = support − agentCount
 ```
 
-These are injected via `Bayes.Seed(feature, bucket, agentCount, humanCount)` which
-calls `Scorer.SeedFromLearned(candidates)`.
+`Scorer.ApplySeeds` builds the layer from the database's active rules and
+`Bayes.ReplaceSeeds` swaps it in atomically, so the result is the same no
+matter how often it runs.
 
 `posterior` and `support` are **optional**. The seeding rules are:
 
 | `posterior` | `support` | Rule type | Behaviour |
 | --- | --- | --- | --- |
-| `0.97` | `312` | Miner output | Normal: 303 agent + 9 human synthetic observations |
+| `0.97` | `312` | Miner output | Normal: 303 agent + 9 human synthetic observations (support above 500 is capped) |
 | `0.95` | *(omitted)* | Operator-specified confidence | Default support=10: 10 agent + 0 human |
 | *(omitted)* | *(omitted)* | Human-knowledge / tool fingerprint | Defaults: posterior=0.99, support=10 → 10 agent + 0 human |
 | *(omitted)* | `50` | Invalid — posterior required to compute ratio | Skipped |
@@ -383,59 +399,37 @@ while still biasing the classifier correctly from day one.
 
 ## Code Path
 
-- [`internal/rules/extra_loaders.go`](../../../internal/rules/extra_loaders.go) — `LoadLearned`, `loadLearnedDir`
-- [`internal/ml/bayes.go`](../../../internal/ml/bayes.go) — `Bayes.Seed`
-- [`internal/ml/scorer.go`](../../../internal/ml/scorer.go) — `Scorer.SeedFromLearned`
-- [`internal/ml/miner.go`](../../../internal/ml/miner.go) — miner writes `learned.yaml`
-- [`internal/rules/watcher.go`](../../../internal/rules/watcher.go) — `Watcher.AddSubdir` watches `learned/`
-- [`cmd/veilgate/main.go`](../../../cmd/veilgate/main.go) — startup seeding and watcher registration
-- [`cmd/veilgate/update_rules.go`](../../../cmd/veilgate/update_rules.go) — ZIP extraction preserves `learned/` subdir
+- [`internal/persist/learned.go`](../../../internal/persist/learned.go) — miner runs, pack sync, status transitions, history, seeds, v4→v5 migration
+- [`internal/persist/schema.go`](../../../internal/persist/schema.go) — `learnedDDL`
+- [`internal/learned/sync.go`](../../../internal/learned/sync.go) — packs → database, legacy import, export, seeding
+- [`internal/rules/extra_loaders.go`](../../../internal/rules/extra_loaders.go) — `LoadLearnedPacks`, `LoadLegacyLearned`, `ParseLearnedPack`
+- [`internal/ml/bayes.go`](../../../internal/ml/bayes.go) — `Bayes.ReplaceSeeds` (seed layer)
+- [`internal/ml/scorer.go`](../../../internal/ml/scorer.go) — `Scorer.ApplySeeds`
+- [`internal/ml/miner.go`](../../../internal/ml/miner.go) — `Miner.Tick` → `Store.RecordMinerRun`
+- [`cmd/veilgate/learned.go`](../../../cmd/veilgate/learned.go) — `veilgate learned`
+- [`cmd/veilgate/main.go`](../../../cmd/veilgate/main.go) — startup sync, reload watcher, reseed after miner passes
 
 ## Operational Notes
 
-- The miner writes `learned.yaml` each tick. Do not hand-edit the full `candidates:` list; flip `active: true` on individual entries.
-- Files in `learned/` are **hot-reloaded**: any `.yaml` change fires the `learned.yaml` watcher handler, which reseeds the classifier.
-- The `learned/` subdirectory is also watched at startup if it already exists. If `update-rules` creates it after startup, restart veilgate once.
-- Seeding is **additive**: existing runtime observations are not overwritten. Community priors blend with locally observed traffic.
-- Strip `proposed_at` timestamps before contributing — they carry no value for downstream operators.
+- Review and decide with `veilgate learned list | show | history | promote | reject | retire | reopen`.
+  See [Promote learned rules](../../how-to/promote-learned-rules.md).
+- Pack files are **hot-reloaded**: a change under `learned/` re-syncs the
+  changed packs (unchanged checksums are skipped) and reseeds the classifier.
+- A pack that fails to parse is reported and its existing rules are left
+  untouched; it is not treated as removed.
+- A running proxy applies CLI decisions on its next miner pass or rules reload.
+- `ml.yaml` `miner.write_path` is deprecated and ignored.
+- The rules directory can be mounted **read-only**: nothing writes into it.
+- Learned rules can reveal traffic patterns. Keep exports private until reviewed.
 
-### Filesystem permissions
+### Upgrading from v1.1.9 or earlier
 
-The miner writes `learned.yaml` by creating a `.tmp` file in `rules_dir` and
-atomically renaming it. The process user must have **write permission** on the
-rules directory.
-
-**Linux (systemd):** The `veilgate` service user must own or have write access
-to the `rules_dir`. With the packaged config, `~/.veilgate/rules` expands
-under the service user's home directory, so install community rules there and
-keep the directory writable by `veilgate`:
-
-```bash
-sudo -u veilgate veilgate update-rules --dir ~veilgate/.veilgate/rules
-sudo chown -R veilgate:veilgate ~veilgate/.veilgate/rules
-```
-
-**Docker:** Mount the rules directory **without** `:ro`. The container runs as
-root; a read-only mount causes every miner tick to log:
-
-```
-WRN miner tick error="miner: write learned.yaml: open .../learned.yaml.tmp: read-only file system"
-```
-
-Correct mount — writable, with SELinux relabeling on RHEL/Fedora hosts:
-
-```bash
--v ~/.veilgate/rules:/home/nonroot/.veilgate/rules:z
-```
-
-Incorrect mount — read-only, miner silently disabled:
-
-```bash
--v ~/.veilgate/rules:/home/nonroot/.veilgate/rules:ro,z   # ❌
-```
-
-See [Deployment — Docker](../../deployment/README.md#docker--container) for the
-full volume mount table.
+On first start the database migrates `rule_candidates` into `learned_rules`
+(active rows stay active as operator decisions, rejected rows stay rejected)
+and drops the old table. If `<rules_dir>/learned.yaml` exists, its active
+entries are imported once; inactive entries are not, because the miner
+re-proposes them if they still hold. A startup warning asks you to delete the
+file afterwards.
 
 ## Sharing with the Community
 
@@ -468,12 +462,12 @@ candidates:
 **Contribution workflow:**
 
 ```bash
-# 1. Export activated, high-confidence candidates
-grep -A6 'active: true' ~/.veilgate/rules/learned.yaml \
-  | grep -v proposed_at > /tmp/contrib-ua_token.yaml
+# 1. Export active, reviewed rules in the pack format
+veilgate learned export -config /etc/veilgate/veilgate.yaml -status active -source miner \
+  -out /tmp/contrib-ua_token.yaml
 
 # 2. Fork C0oki3s/veilgate-rules
-# 3. Place entries in learned/<feature>.yaml
+# 3. Place entries in a pack under learned/<family>/
 # 4. Open a PR describing the traffic pattern observed
 ```
 
@@ -490,128 +484,18 @@ the full contribution and review process.
 ## Validation
 
 ```bash
-# Check miner output
-sed -n '1,40p' ~/.veilgate/rules/learned.yaml
+# Rules by status and source
+veilgate learned list -config /etc/veilgate/veilgate.yaml -limit 20
 
-# List community rule files
-ls ~/.veilgate/rules/learned/
+# Re-sync packs now and see what changed
+veilgate learned sync -config /etc/veilgate/veilgate.yaml
 
-# Count active candidates across all sources
-grep -c 'active: true' ~/.veilgate/rules/learned.yaml \
-  ~/.veilgate/rules/learned/*.yaml 2>/dev/null
+# List community pack files
+ls -R ~/.veilgate/rules/learned/
 
 # Check seeding at startup
 veilgate -config configs/veilgate.yaml 2>&1 | grep -E 'seeded|learned'
 
-curl -sS http://127.0.0.1:9090/metrics | grep veilgate_miner_candidates_total
-```
-
-## Related
-
-- [`rules/ml.yaml`](ml.md)
-- [Promote learned rules](../../how-to/promote-learned-rules.md)
-- [Install community rules](../../how-to/install-community-rules.md)
-- [Community Rules — Contributor Guide](../../community-rules-README.md)
-- [Module veilgate_ml](../../modules/veilgate_ml.md)
-
-The `learned.yaml` file stores candidate rules proposed by the ML miner. The
-miner writes candidates when support and posterior thresholds from
-`rules/ml.yaml` are met. Operators review candidates and promote one by setting
-`active: true`.
-
-This file is miner-managed. Do not rewrite the whole `candidates:` list by
-hand; review and activate individual entries.
-
-## Example
-
-```yaml
-candidates:
-  - feature: ua_token
-    bucket: python-requests
-    posterior: 0.98
-    support: 47
-    active: false
-    proposed_at: "2026-05-16T10:00:00Z"
-```
-
-## Fields
-
-| Field | Type | Purpose |
-| --- | --- | --- |
-| `feature` | string | Feature family, such as `ua_token`, `path_ngram`, `header_set_id`, `ja4_prefix`, `timing_bucket`, or `method`. |
-| `bucket` | string | Concrete feature bucket proposed by the miner. |
-| `posterior` | float | Estimated probability that the bucket belongs to agent traffic. |
-| `support` | int | Number of observations supporting the candidate. |
-| `active` | bool | Enables the candidate after operator review. |
-| `proposed_at` | string | Optional timestamp written by the miner. |
-
-## Code Path
-
-- [`internal/rules/extra_loaders.go`](../../../internal/rules/extra_loaders.go)
-- [`internal/ml/miner.go`](../../../internal/ml/miner.go)
-- [`internal/persist/store.go`](../../../internal/persist/store.go)
-
-## Operational Notes
-
-- Treat candidates as suggestions, not automatic policy.
-- Review support, posterior, and examples before setting `active: true`.
-- Learned candidates can reveal traffic patterns. Keep this file private.
-- The miner may also mirror candidates into SQLite persistence when enabled.
-
-## Sharing with the Community
-
-Operators can contribute high-confidence, activated candidates back to the
-community rules repository at
-[github.com/C0oki3s/veilgate-rules](https://github.com/C0oki3s/veilgate-rules).
-This lets patterns discovered on one deployment benefit every operator running
-`veilgate update-rules`.
-
-**Before sharing:**
-
-1. Remove or anonymize any bucket values that may identify your application,
-   internal paths, or user patterns.
-2. Keep only entries with `active: true` and high `posterior` (≥ 0.95) and
-   meaningful `support` (≥ 30).
-3. Strip `proposed_at` timestamps — they carry no value for downstream operators.
-
-**Minimal shareable entry:**
-
-```yaml
-candidates:
-  - feature: ua_token
-    bucket: python-httpx/0.27
-    posterior: 0.97
-    support: 60
-    active: true
-```
-
-**Contribution workflow:**
-
-```bash
-# 1. Export activated, high-confidence candidates
-grep -A6 'active: true' ~/.veilgate/rules/learned.yaml \
-  | grep -v proposed_at > /tmp/contrib-learned.yaml
-
-# 2. Fork and open a PR to C0oki3s/veilgate-rules
-#    Place the entries in learned.yaml (or a named fragment in learned/)
-#    with a brief comment describing the observed traffic pattern.
-```
-
-Community-sourced `learned.yaml` entries are reviewed for quality and privacy
-before merge. Once merged, they are included in the next release and picked up
-automatically by:
-
-```bash
-veilgate update-rules
-```
-
-See [Community Rules — Contributor Guide](../../community-rules-README.md) for
-the full contribution and review process.
-
-## Validation
-
-```bash
-sed -n '1,40p' ~/.veilgate/rules/learned.yaml
 curl -sS http://127.0.0.1:9090/metrics | grep veilgate_miner_candidates_total
 ```
 

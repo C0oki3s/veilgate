@@ -55,7 +55,7 @@ labels. Run in `observe` and review metrics before trusting ML-heavy behavior.
 
 ## Rule Mining
 
-The miner proposes high-confidence feature buckets into `rules/learned.yaml`.
+The miner proposes high-confidence feature buckets into the `learned_rules` table of the persist database.
 Candidates are inactive by default unless auto-promotion is explicitly configured.
 
 Review learned rules before promotion.
@@ -72,6 +72,6 @@ Review learned rules before promotion.
 
 - Keep path redaction enabled.
 - Start with conservative ML settings.
-- Review `rules/learned.yaml` before activating candidates.
+- Review proposals with `veilgate learned list` before promoting them.
 - Keep capture and persistence data under normal privacy controls.
 - Prefer explicit rules for known bad behavior and ML for discovery.

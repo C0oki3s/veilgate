@@ -19,6 +19,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"flag"
@@ -30,7 +31,6 @@ import (
 	"strings"
 	"time"
 
-	"gopkg.in/yaml.v3"
 	_ "modernc.org/sqlite"
 
 	"github.com/C0oki3s/veilgate/internal/detector"
@@ -172,10 +172,6 @@ func run(agentRounds, humanRounds int) error {
 	if err := writeSmokeMLYaml(rulesDir); err != nil {
 		return err
 	}
-	// Empty learned.yaml so we can detect new writes.
-	if err := os.WriteFile(filepath.Join(rulesDir, "learned.yaml"), []byte("candidates: []\n"), 0o644); err != nil {
-		return err
-	}
 
 	// 1. Persist store.
 	store, err := persist.Open(persist.Config{
@@ -211,7 +207,7 @@ func run(agentRounds, humanRounds int) error {
 	scorer.SetML(mlScorer, extractor, 40)
 
 	// 4. Miner — driven manually via Tick(), not goroutine.
-	miner := ml.NewMiner(mlScorer.Bayes(), mlHolder, store, rulesDir)
+	miner := ml.NewMiner(mlScorer.Bayes(), mlHolder, store)
 
 	// 5. Drive training traffic. Each request gets a unique client ID
 	// (derived from index) so history-based signals stay quiet — we're
@@ -297,21 +293,22 @@ func run(agentRounds, humanRounds int) error {
 	// 8. Trigger miner.
 	fmt.Println()
 	fmt.Println("--- Miner tick ---")
+	legacyPath := filepath.Join(rulesDir, "learned.yaml")
+	before, _ := os.ReadFile(legacyPath) // nil when absent
 	if err := miner.Tick(); err != nil {
 		return fmt.Errorf("miner.Tick: %w", err)
 	}
-	learned, err := os.ReadFile(filepath.Join(rulesDir, "learned.yaml"))
+	proposals, err := store.ListLearnedRules(persist.RuleFilter{SourceKind: persist.SourceMiner})
 	if err != nil {
-		return err
+		return fmt.Errorf("list learned rules: %w", err)
 	}
-	var doc rules.Learned
-	if err := yaml.Unmarshal(learned, &doc); err != nil {
-		return fmt.Errorf("parse learned.yaml: %w", err)
+	fmt.Printf("learned_rules (miner): %d\n", len(proposals))
+	for _, c := range proposals[:min(len(proposals), 8)] {
+		fmt.Printf("  id=%d feature=%s bucket=%q posterior=%.3f support=%d status=%s\n",
+			c.ID, c.Feature, c.Bucket, c.Posterior, c.Support, c.Status)
 	}
-	fmt.Printf("learned.yaml candidates: %d\n", len(doc.Candidates))
-	for _, c := range doc.Candidates[:min(len(doc.Candidates), 8)] {
-		fmt.Printf("  feature=%s bucket=%q posterior=%.3f support=%d active=%t\n",
-			c.Feature, c.Bucket, c.Posterior, c.Support, c.Active)
+	if after, _ := os.ReadFile(legacyPath); !bytes.Equal(before, after) {
+		return fmt.Errorf("miner must not write learned.yaml")
 	}
 
 	// 9. Verdict.
@@ -323,7 +320,7 @@ func run(agentRounds, humanRounds int) error {
 	checkf(&ok, "ml_agent_score fired at least once during training", mlFiresSeen > 0)
 	checkf(&ok, "ml_agent_score fires on fresh agent test request", mlPts > 0)
 	checkf(&ok, "ml_agent_score is zero on fresh human test request", mlPtsH == 0)
-	checkf(&ok, "miner produced at least one learned candidate", len(doc.Candidates) > 0)
+	checkf(&ok, "miner recorded at least one learned rule", len(proposals) > 0)
 
 	_ = context.Background() // silence import if unused above
 	if !ok {
@@ -422,7 +419,6 @@ miner:
   min_support: 5
   min_posterior: 0.9
   auto_promote_confidence: 0.0
-  write_path: learned.yaml
 `, "\n")
 	return os.WriteFile(filepath.Join(dir, "ml.yaml"), []byte(body), 0o644)
 }

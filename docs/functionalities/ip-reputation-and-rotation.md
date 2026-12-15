@@ -27,7 +27,7 @@ rules_dir: "~/.veilgate/rules"
 - `challenge.yaml`
 - `ml.yaml`
 - `dashboard.yaml`
-- `learned.yaml`
+- `learned/` packs (re-synced into the database, then the classifier is reseeded)
 
 ## `rules_dir`
 
@@ -74,7 +74,7 @@ ls -la ~/.veilgate/rules
 | `challenge.yaml` | Challenge template, cookie, token, and verify settings. | `internal/challenge` |
 | `ml.yaml` | Online ML and miner settings. | `internal/ml` |
 | `dashboard.yaml` | Dashboard panels and charts. | `internal/telemetry/dashboard.go` |
-| `learned.yaml` | Miner-proposed or operator-promoted learned rules. | `internal/ml`, `internal/rules` |
+| `learned/` packs | Community learned rules synced into the `learned_rules` table. | `internal/learned`, `internal/persist` |
 
 ## Hot Reload
 

@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -24,41 +25,82 @@ func rulesDir(t *testing.T) string {
 	return filepath.Join(root, "rules")
 }
 
-// TestLoadLearnedSubdirTree verifies that LoadLearned walks the nested
-// learned/ subdirectory tree and returns candidates from every community file.
-func TestLoadLearnedSubdirTree(t *testing.T) {
+// TestLoadLearnedPacksTree verifies that LoadLearnedPacks walks the nested
+// learned/ tree, returns one pack per file with a checksum, and finds
+// community rules with ids.
+func TestLoadLearnedPacksTree(t *testing.T) {
 	dir := rulesDir(t)
-	got, err := LoadLearned(dir)
+	packs, err := LoadLearnedPacks(dir)
 	if err != nil {
-		t.Fatalf("LoadLearned: %v", err)
+		t.Fatalf("LoadLearnedPacks: %v", err)
 	}
-	if len(got.Candidates) == 0 {
-		t.Fatal("expected at least one candidate, got 0")
+	if len(packs) == 0 {
+		t.Skip("no learned/ packs in the rules directory")
 	}
-
-	// Count active community candidates (those with an id like VG-*)
-	var active, withID int
-	for _, c := range got.Candidates {
-		if c.Active {
-			active++
+	var cands, active, withID int
+	for _, p := range packs {
+		if p.Err != nil {
+			t.Errorf("pack %s: %v", p.Name, p.Err)
+			continue
 		}
-		if c.ID != "" {
-			withID++
+		if len(p.Checksum) != 64 || !strings.HasPrefix(p.Name, "learned/") {
+			t.Errorf("pack %q checksum %q", p.Name, p.Checksum)
+		}
+		for _, c := range p.Candidates {
+			cands++
+			if c.Active {
+				active++
+			}
+			if c.ID != "" {
+				withID++
+			}
 		}
 	}
-	t.Logf("total candidates=%d  active=%d  with_id=%d", len(got.Candidates), active, withID)
-
-	if active == 0 {
-		t.Error("expected at least one active candidate from community rules")
-	}
-	if withID == 0 {
-		t.Error("expected at least one candidate with an ID field from community rules")
+	t.Logf("packs=%d candidates=%d active=%d with_id=%d", len(packs), cands, active, withID)
+	if active == 0 || withID == 0 {
+		t.Errorf("expected active community rules with ids (active=%d with_id=%d)", active, withID)
 	}
 }
 
-// BenchmarkLoadLearned measures the time to parse learned.yaml + the full
-// learned/ subdirectory tree (both sources merged).
-func BenchmarkLoadLearned(b *testing.B) {
+func TestLoadLearnedPacksReportsBrokenFile(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "learned", "tools"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	good := "candidates:\n  - id: T-1\n    feature: ua_token\n    bucket: nikto\n    posterior: 0.99\n    support: 10\n    active: true\n"
+	if err := os.WriteFile(filepath.Join(dir, "learned", "tools", "good.yaml"), []byte(good), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "learned", "bad.yml"), []byte("candidates: [::"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	packs, err := LoadLearnedPacks(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(packs) != 2 {
+		t.Fatalf("packs = %+v", packs)
+	}
+	byName := map[string]LearnedPack{}
+	for _, p := range packs {
+		byName[p.Name] = p
+	}
+	if byName["learned/bad.yml"].Err == nil {
+		t.Error("broken pack must carry Err")
+	}
+	if g := byName["learned/tools/good.yaml"]; g.Err != nil || len(g.Candidates) != 1 || g.Candidates[0].ID != "T-1" {
+		t.Errorf("good pack = %+v", g)
+	}
+	if none, err := LoadLearnedPacks(t.TempDir()); err != nil || none != nil {
+		t.Errorf("missing learned/ dir: %v %v", none, err)
+	}
+	if legacy, err := LoadLegacyLearned(dir); err != nil || legacy != nil {
+		t.Errorf("absent legacy file: %v %v", legacy, err)
+	}
+}
+
+// BenchmarkLoadLearnedPacks measures parsing the full learned/ tree.
+func BenchmarkLoadLearnedPacks(b *testing.B) {
 	_, file, _, ok := runtime.Caller(0)
 	if !ok {
 		b.Fatal("runtime.Caller failed")
@@ -71,8 +113,8 @@ func BenchmarkLoadLearned(b *testing.B) {
 
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		if _, err := LoadLearned(dir); err != nil {
-			b.Fatalf("LoadLearned: %v", err)
+		if _, err := LoadLearnedPacks(dir); err != nil {
+			b.Fatalf("LoadLearnedPacks: %v", err)
 		}
 	}
 }

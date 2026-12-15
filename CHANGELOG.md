@@ -7,6 +7,45 @@ Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
+## [Unreleased] — v1.2.0
+
+Learned rules move from `rules/learned.yaml` into the persist database.
+Phase 1 of [the learned-rules and ML roadmap](docs/design/learned-rules-and-ml-roadmap.md).
+
+### Changed
+
+- **Learned rules live in SQLite.** New schema v5 tables: `rule_sources`,
+  `learned_rules`, `learned_rule_tags`, `learned_rule_refs`,
+  `learned_rule_metadata`, `learned_rule_history` and `miner_runs`, with
+  foreign keys (`PRAGMA foreign_keys=ON`) and CHECK constraints on status,
+  severity and posterior. The database is the only runtime source of truth.
+- **The miner never writes YAML.** Each pass is a `miner_runs` row; proposals
+  are upserted into `learned_rules`. Operator decisions are never overridden
+  by the miner or by pack syncs. `ml.yaml` `miner.write_path` is deprecated
+  and ignored. The rules directory can be mounted read-only.
+- **Community packs are synced, not merged at load.** Files under
+  `<rules_dir>/learned/` are imported once per checksum; rules removed from a
+  pack are retired; a pack that fails to parse keeps its rules.
+- **Classifier seeds are a separate, replaceable layer.** Reloads no longer
+  add the same priors again, seed support is capped at 500, duplicate
+  (feature, bucket) pairs across sources count once, and the miner mines
+  observed counts only.
+- The admin recommender page lists learned rules with id, source and status.
+
+### Added
+
+- `veilgate learned list | show | history | promote | reject | retire | reopen | export | sync`.
+  Status changes are recorded in `learned_rule_history` and `audit_log`.
+
+### Migration
+
+- On first start, `rule_candidates` rows move to `learned_rules` (active →
+  active, rejected → rejected) and the old table is dropped.
+- Active entries of a legacy `<rules_dir>/learned.yaml` are imported once;
+  inactive entries are not. Delete the file afterwards.
+
+---
+
 ## [1.1.9] — 2026-12-13
 
 The `v1.1.9` tag points at the GitHub-signed merge commit of the release

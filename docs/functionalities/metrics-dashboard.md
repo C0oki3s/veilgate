@@ -145,7 +145,7 @@ depth capped at 4 segments to prevent cardinality explosion.
 | `veilgate_ml_bayes_observed` | `veilgate.ml.bayes_observed` | — | Labelled examples sent to the online Bayes classifier (burn-in gauge). |
 | `veilgate_ml_bayes_entries` | `veilgate.ml.bayes_entries` | — | Current distinct (feature, bucket) pairs in the Bayes histogram. |
 | `veilgate_ml_bayes_evictions_total` | `veilgate.ml.bayes_evictions.total` | — | Pairs evicted due to the 100 k cap. *(v1.1.5 OTel)* |
-| `veilgate_miner_candidates_total` | `veilgate.ml.miner_candidates.total` | — | Rule candidates the ML miner has emitted into learned.yaml. *(v1.1.5 OTel)* |
+| `veilgate_miner_candidates_total` | `veilgate.ml.miner_candidates.total` | — | New learned-rule proposals the ML miner has recorded in the database. *(v1.1.5 OTel)* |
 
 ### Recommender
 
