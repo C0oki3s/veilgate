@@ -110,3 +110,34 @@ func BenchmarkHostileRepeatedLiteral(b *testing.B) {
 		v.Classify(context.Background(), "1.2.3.4", ua+strconv.Itoa(i))
 	}
 }
+
+// Cutting an oversized UA must not make the cut look like the end of the
+// header (CR-3: "x"*2040 + "SSL Labs" + "suffix" matched `SSL Labs$`).
+func TestOversizedUAKeepsEndAnchors(t *testing.T) {
+	vb := &rules.VerifiedBots{Packs: []rules.BotPack{{Source: rules.FeedSource{Name: "t"},
+		Crawlers: []rules.DeclaredCrawler{{Pattern: "SSL Labs$", Tags: []string{"scanner"}}, {Pattern: `\bscanbot\b`}}}}}
+	v, _ := New(vb, nil)
+	ctx := context.Background()
+	pad := strings.Repeat("x", 2040)
+	cases := map[string]Status{
+		pad + "SSL Labs" + "suffix":                 None,     // $ must not match at the 2 KB cut
+		pad + "SSL Labs":                            Declared, // genuinely at the end, inside the cap
+		strings.Repeat("y", 3000) + "SSL Labs":      None,     // literal beyond the cap is not scanned
+		strings.Repeat(" ", 2041) + "scanbot" + "s": None,     // \b at the cut
+		"SSL Labs": Declared,
+	}
+	for ua, want := range cases {
+		if r := v.Classify(ctx, "1.2.3.4", ua); r.Status != want {
+			t.Errorf("len %d tail %q: %v, want %v", len(ua), ua[max(0, len(ua)-14):], r.Status, want)
+		}
+	}
+	// Two oversized UAs sharing the first 2 KB must not share a cached result.
+	a := pad + "SSL Labs"
+	b := pad + "SSL Labs" + strings.Repeat("z", 10)
+	if v.Classify(ctx, "1.2.3.4", a).Status != Declared || v.Classify(ctx, "1.2.3.4", b).Status != None {
+		t.Error("oversized UAs with a shared prefix shared a result")
+	}
+	if !tailSensitive("SSL Labs$") || !tailSensitive(`a\bb`) || tailSensitive("^Nuclei") {
+		t.Error("tailSensitive classification")
+	}
+}

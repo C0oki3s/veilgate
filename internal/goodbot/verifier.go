@@ -72,6 +72,7 @@ type bot struct {
 
 type declared struct {
 	re   *regexp.Regexp
+	tail bool // has $, \z or \b: a cut-off input could fake a match
 	src  rules.DeclaredCrawler
 	feed string
 	pts  int
@@ -165,7 +166,7 @@ func New(vb *rules.VerifiedBots, res Resolver) (*Verifier, []Skipped) {
 				}
 			}
 			id := int32(len(v.declared))
-			v.declared = append(v.declared, declared{re: re, src: c, feed: p.Source.Name, pts: pts, tags: strings.Join(c.Tags, ",")})
+			v.declared = append(v.declared, declared{re: re, tail: tailSensitive(c.Pattern), src: c, feed: p.Source.Name, pts: pts, tags: strings.Join(c.Tags, ",")})
 			if lit := requiredLiteral(c.Pattern); lit != "" {
 				lits = append(lits, lit)
 				litIDs = append(litIDs, id)
@@ -228,25 +229,33 @@ func (v *Verifier) Classify(ctx context.Context, ip, ua string) Result {
 	return Result{}
 }
 
-// maxDeclaredUA caps how much of a User-Agent the declared patterns see.
-// Real crawler UAs are a few hundred bytes; the cap bounds regexp work on
-// hostile multi-kilobyte headers and makes long UAs with a varying tail
-// share one cache entry.
-const maxDeclaredUA = 2048
+// maxDeclaredUA caps how much of a User-Agent the prefilter scans and
+// most declared patterns see. Real crawler UAs are a few hundred bytes;
+// the cap bounds work on hostile multi-kilobyte headers. Patterns that
+// depend on where the input ends ($, \z, \b) see the head plus a short
+// look-ahead of real bytes, and only matches ending inside the head
+// count, so the cut never looks like the end of the header. Oversized
+// UAs are not cached: they would all share a prefix.
+const (
+	maxDeclaredUA = 2048
+	tailLookahead = 64
+)
 
 func (v *Verifier) matchDeclared(ua string) int {
 	if len(v.declared) == 0 {
 		return -1
 	}
-	if len(ua) > maxDeclaredUA {
-		ua = ua[:maxDeclaredUA]
-	}
-	v.uaMu.Lock()
-	if i, ok := v.uaCache[ua]; ok {
+	head, oversized := ua, len(ua) > maxDeclaredUA
+	if oversized {
+		head = ua[:maxDeclaredUA]
+	} else {
+		v.uaMu.Lock()
+		if i, ok := v.uaCache[ua]; ok {
+			v.uaMu.Unlock()
+			return i
+		}
 		v.uaMu.Unlock()
-		return i
 	}
-	v.uaMu.Unlock()
 
 	// Collect each candidate pattern once — the prefilter reports one hit
 	// per literal occurrence, and re-running a failing regexp per
@@ -256,7 +265,7 @@ func (v *Verifier) matchDeclared(ua string) int {
 	var cand []int32
 	if v.ac != nil {
 		seen := make(map[int32]struct{}, 4)
-		v.ac.candidates(ua, func(id int32) {
+		v.ac.candidates(head, func(id int32) {
 			if _, dup := seen[id]; !dup {
 				seen[id] = struct{}{}
 				cand = append(cand, id)
@@ -270,19 +279,44 @@ func (v *Verifier) matchDeclared(ua string) int {
 		if i > 0 && id == cand[i-1] {
 			continue
 		}
-		if v.declared[id].re.MatchString(ua) {
+		d := &v.declared[id]
+		if oversized && d.tail {
+			if matchWithinHead(d.re, ua) {
+				idx = int(id)
+				break
+			}
+			continue
+		}
+		if d.re.MatchString(head) {
 			idx = int(id)
 			break
 		}
 	}
 
-	v.uaMu.Lock()
-	if len(v.uaCache) >= uaCacheMax {
-		v.uaCache = make(map[string]int)
+	if !oversized {
+		v.uaMu.Lock()
+		if len(v.uaCache) >= uaCacheMax {
+			v.uaCache = make(map[string]int)
+		}
+		v.uaCache[ua] = idx
+		v.uaMu.Unlock()
 	}
-	v.uaCache[ua] = idx
-	v.uaMu.Unlock()
 	return idx
+}
+
+// matchWithinHead reports whether re matches ua (longer than
+// maxDeclaredUA) with a match that ends inside the first maxDeclaredUA
+// bytes. The input is extended by tailLookahead real bytes, so end and
+// word-boundary assertions at the cut see the actual next byte, and the
+// window's artificial end lies beyond the accepted range.
+func matchWithinHead(re *regexp.Regexp, ua string) bool {
+	win := ua[:min(len(ua), maxDeclaredUA+tailLookahead)]
+	for _, loc := range re.FindAllStringIndex(win, -1) {
+		if loc[1] <= maxDeclaredUA {
+			return true
+		}
+	}
+	return false
 }
 
 // rdnsVerify performs forward-confirmed reverse DNS: the PTR name must end

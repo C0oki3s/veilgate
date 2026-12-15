@@ -69,6 +69,29 @@ func mustContain(re *syntax.Regexp) string {
 	return ""
 }
 
+// tailSensitive reports whether pattern's result can depend on where the
+// input ends: end anchors and word boundaries.
+func tailSensitive(pattern string) bool {
+	re, err := syntax.Parse(pattern, syntax.Perl)
+	if err != nil {
+		return true
+	}
+	var walk func(*syntax.Regexp) bool
+	walk = func(r *syntax.Regexp) bool {
+		switch r.Op {
+		case syntax.OpEndLine, syntax.OpEndText, syntax.OpWordBoundary, syntax.OpNoWordBoundary:
+			return true
+		}
+		for _, sub := range r.Sub {
+			if walk(sub) {
+				return true
+			}
+		}
+		return false
+	}
+	return walk(re)
+}
+
 // acMatcher is an Aho-Corasick automaton over byte strings. It reports
 // the ids of every pattern that occurs in the input.
 type acMatcher struct {

@@ -143,7 +143,7 @@ Verifiable bots are matched by case-insensitive token, then by CIDR.
 The ~1,500 declared patterns run through an Aho-Corasick prefilter on
 each pattern's required literal, so only candidates run their regular
 expression. Results are cached per User-Agent. On the lab machine a new
-User-Agent costs about 13 µs and a cached one about 1 µs. Each candidate pattern runs at most once per User-Agent, and only the first 2 KB of the header is matched, so a hostile header that repeats a candidate literal stays linear (a 140 KB one costs about 1 ms). Patterns that
+User-Agent costs about 13 µs and a cached one about 1 µs. Each candidate pattern runs at most once per User-Agent, and only the first 2 KB of the header is matched (patterns that use `$` or `\b` see the real bytes after the cut, so the cut never counts as the end of the header). A hostile header that repeats a candidate literal stays linear: a 140 KB one costs about 1 ms. Headers over 2 KB are not cached. Patterns that
 Go's RE2 cannot compile (look-arounds) or that match the empty string are
 dropped when the pack is generated.
 
