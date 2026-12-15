@@ -24,6 +24,7 @@ and validate behavior in `mode: "observe"` before enforcement.
 | `vulnerabilities.yaml` | [vulnerabilities.md](vulnerabilities.md) | `rules.LoadVulnerabilities`, `tarpit.Handler` | hot reload |
 | `dashboard.yaml` | [dashboard.md](dashboard.md) | `rules.LoadDashboard`, `telemetry.Dashboard` | hot reload |
 | `learned/` packs | [learned.md](learned.md) | `rules.LoadLearnedPacks`, `learned.Sync` | synced into the database |
+| `verified_bots/` packs | [verified-bots.md](verified-bots.md) | `rules.LoadVerifiedBots`, `goodbot.Verifier` | hot reload |
 
 ## Override Model
 

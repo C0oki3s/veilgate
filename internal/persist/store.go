@@ -148,6 +148,10 @@ func Open(cfg Config) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("persist: learned ddl: %w", err)
 	}
+	if _, err := db.Exec(feedsDDL); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("persist: feeds ddl: %w", err)
+	}
 	if err := migrateLegacyCandidates(db); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("persist: migrate rule_candidates: %w", err)

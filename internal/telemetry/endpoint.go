@@ -180,7 +180,8 @@ func SignalFamily(name string) string {
 	case "header_mutation",
 		"ua_rotation",
 		"tls_agent",
-		"h2_agent":
+		"h2_agent",
+		"spoofed_crawler":
 		return "evasion"
 
 	// fingerprint — passive non-browser signatures (not necessarily malicious)
@@ -195,7 +196,9 @@ func SignalFamily(name string) string {
 		"tls_bot",
 		"tls_non_browser",
 		"h2_bot",
-		"h2_non_browser":
+		"h2_non_browser",
+		"declared_crawler",
+		"verified_crawler":
 		return "fingerprint"
 
 	// behavioral — session-level anomalies

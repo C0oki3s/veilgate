@@ -28,6 +28,8 @@ import (
 	"github.com/C0oki3s/veilgate/internal/challenge"
 	"github.com/C0oki3s/veilgate/internal/config"
 	"github.com/C0oki3s/veilgate/internal/detector"
+	"github.com/C0oki3s/veilgate/internal/feeds"
+	"github.com/C0oki3s/veilgate/internal/goodbot"
 	"github.com/C0oki3s/veilgate/internal/h2fp"
 	"github.com/C0oki3s/veilgate/internal/learned"
 	"github.com/C0oki3s/veilgate/internal/ml"
@@ -270,6 +272,8 @@ func main() {
 			return
 		case "learned":
 			os.Exit(runLearned(os.Args[2:], os.Stdout, os.Stderr))
+		case "feeds":
+			os.Exit(runFeeds(os.Args[2:], os.Stdout, os.Stderr))
 		case "update-rules":
 			runUpdateRules(os.Args[2:])
 			return
@@ -552,6 +556,37 @@ func main() {
 	} else {
 		log.Warn().Msg("persistence disabled: learned rules and the ML miner are inactive (set persist.enabled)")
 	}
+	// Public-feed packs (verified crawler ranges, declared crawler UAs).
+	// Absent verified_bots/ disables crawler verification entirely.
+	loadVerifiedBots := func(reason string) error {
+		vb, err := rules.LoadVerifiedBots(cfg.RulesDir)
+		if err != nil {
+			return err
+		}
+		for _, e := range vb.ErrorsOrNil() {
+			log.Warn().Err(e).Str("reason", reason).Msg("verified_bots pack skipped")
+		}
+		v, skipped := goodbot.New(vb, nil)
+		for _, sk := range skipped {
+			log.Debug().Err(sk.Err).Str("feed", sk.Feed).Str("pattern", sk.Pattern).Msg("declared crawler pattern skipped")
+		}
+		scorer.SetVerifiedBots(v)
+		nBots, nDecl := v.Counts()
+		log.Info().Str("reason", reason).Bool("enabled", v != nil).Int("verified_bots", nBots).
+			Int("declared_patterns", nDecl).Int("skipped_patterns", len(skipped)).Msg("verified bots loaded")
+		if store != nil && vb != nil {
+			if n, err := store.RecordFeedPacks(feeds.Provenance(vb)); err != nil {
+				log.Warn().Err(err).Msg("record feed provenance")
+			} else if n > 0 {
+				log.Info().Int("new_snapshots", n).Msg("public feed snapshots recorded")
+			}
+		}
+		return nil
+	}
+	if err := loadVerifiedBots("startup"); err != nil {
+		log.Fatal().Err(err).Msg("load verified_bots")
+	}
+
 	if m := mlHolder.Load(); m != nil && m.Miner.WritePath != "" {
 		log.Warn().Str("write_path", m.Miner.WritePath).
 			Msg("ml.yaml miner.write_path is deprecated and ignored: miner proposals are stored in the database")
@@ -1000,6 +1035,15 @@ func main() {
 			}
 			return syncLearned("reload")
 		})
+		w.Register(rules.VerifiedBotsDir, func() error { return loadVerifiedBots("reload") })
+		if cfg.RulesDir != "" {
+			vbDir := filepath.Join(cfg.RulesDir, rules.VerifiedBotsDir)
+			if info, err := os.Stat(vbDir); err == nil && info.IsDir() {
+				if err := w.AddSubdir(vbDir, rules.VerifiedBotsDir); err != nil {
+					log.Warn().Err(err).Str("dir", vbDir).Msg("could not watch verified_bots/ subdir")
+				}
+			}
+		}
 		// If learned/ subdirectory already exists, watch it so community
 		// rule files added by update-rules hot-reload without a restart.
 		if cfg.RulesDir != "" {

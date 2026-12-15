@@ -7,6 +7,36 @@ Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
+## [Unreleased] — v1.2.1
+
+Crawler verification from public reference data. Phase 2 of
+[the learned-rules and ML roadmap](docs/design/learned-rules-and-ml-roadmap.md).
+
+### Added
+
+- **`verified_bots/` packs and crawler verification.** Requests claiming
+  Googlebot, Google special crawlers or bingbot are checked against the
+  published IP ranges (optional forward-confirmed reverse DNS as a
+  second step). Verified crawlers are exempt from scoring by default
+  (`default_trust: observe` keeps scoring them); spoofed ones get the new
+  `spoofed_crawler` signal (40 points). Self-declared crawlers and HTTP
+  libraries from the MIT crawler-user-agents list get `declared_crawler`
+  (0 points unless tuned per tag). No `verified_bots/` directory means
+  no change in behaviour. See
+  [verified-bots.md](docs/config/rules/verified-bots.md).
+- **`veilgate feeds update|list|check`.** Downloads and validates the
+  feeds (size cap, CIDR and minimum-entry checks, atomic writes, no
+  rewrite when upstream is unchanged), lists installed packs, and
+  classifies a single IP/User-Agent offline.
+- **Feed provenance in SQLite (schema v6).** `public_feeds` and
+  `public_feed_snapshots` record which upstream version and pack
+  checksum each instance loaded, and when.
+
+### Security
+
+- Google's user-triggered-fetchers ranges are not installed: users can
+  originate traffic from them, so they must not be exempt.
+
 ## [Unreleased] — v1.2.0
 
 Learned rules move from `rules/learned.yaml` into the persist database.
