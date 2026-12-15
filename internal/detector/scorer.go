@@ -30,6 +30,7 @@ type Scorer struct {
 	fleet         *FleetTracker
 	honeypotPaths map[string]struct{}
 	trustedIPs    map[string]struct{}
+	goodbot       goodbotHolder // verified/declared crawler classification
 	tls           TLSLookup // optional, nil disables TLS signal
 	h2            TLSLookup // optional, h2fp.Classifier satisfies the same shape
 	canary        CanaryLookup
@@ -227,6 +228,15 @@ func (s *Scorer) Score(clientID string, r *http.Request) Score {
 		return Score{Total: 0, Signals: []Signal{{Name: "trusted_ip", Points: 0, Reason: "allowlisted"}}}
 	}
 
+	// Crawler verification: a bot proven by its published IP ranges (or
+	// forward-confirmed reverse DNS) with trust "exempt" skips scoring,
+	// tracking and ML training, like a trusted IP. Spoofed and declared
+	// crawlers are scored normally with an extra signal.
+	botSig, exempt := s.classifyBot(clientID, r)
+	if exempt {
+		return Score{Total: 0, Signals: []Signal{botSig}}
+	}
+
 	evt := ClientEvent{
 		Timestamp:      time.Now(),
 		Path:           r.URL.Path,
@@ -258,6 +268,10 @@ func (s *Scorer) Score(clientID string, r *http.Request) Score {
 			Name: "honeypot_hit", Points: points,
 			Reason: "requested path in honeypot list",
 		})
+	}
+
+	if botSig.Name != "" {
+		result.Signals = append(result.Signals, botSig)
 	}
 
 	// Header-based signals

@@ -394,6 +394,9 @@ All built-in signal names valid for use under `signals:`.
 | `injection_marker` | Path/payload | SQLi, XSS, SSRF, RCE, Log4Shell, path traversal payload in request |
 | `oob_interaction` | Path/payload | Out-of-band callback host referenced (Burp Collaborator, interactsh, etc.) |
 | `encoding_chain` | Path/payload | Double or triple URL-encoding (`%25XX`) — WAF bypass technique |
+| `verified_crawler` | Crawlers | Claimed crawler proven by published IP ranges or forward-confirmed rDNS (0 points; with `trust: exempt` it is the only signal) |
+| `spoofed_crawler` | Crawlers | User-Agent claims a verifiable crawler (Googlebot, bingbot) from an IP outside its published ranges |
+| `declared_crawler` | Crawlers | Self-identified crawler or HTTP library from the crawler-user-agents list (0 points unless tuned) |
 | `ip_reputation` | IP/rotation | Client IP in known-bad CIDR (cloud egress, Tor, datacenter range) |
 | `ip_rotation_fleet` | IP/rotation | Multiple IPs sharing same behavioral fingerprint — proxy pool rotation |
 | `ua_rotation` | IP/rotation | One IP sent requests under many distinct User-Agent strings |

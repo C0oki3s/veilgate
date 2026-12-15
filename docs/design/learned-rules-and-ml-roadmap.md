@@ -160,7 +160,19 @@ Each phase ships as its own PR and minor release, behind the previous one.
   rejection survives miner ticks, pack syncs and restarts; the rules checkout
   stays clean.
 
-### Phase 2 — v1.2.1: public reference data
+### Phase 2 — v1.2.1: public reference data (implemented)
+
+Shipped as described in [verified-bots.md](../config/rules/verified-bots.md).
+Two changes from the original plan below: VeilGate had no reverse-DNS
+crawler check to put a fast path in front of, so Phase 2 adds crawler
+verification itself (published ranges first, optional forward-confirmed
+reverse DNS second); and feed provenance gets its own tables
+(`public_feeds`, `public_feed_snapshots`, schema v6) instead of a new
+`rule_sources.kind`, because feeds do not produce learned rules and
+`rule_sources` is the parent of `learned_rules`.
+
+Original plan:
+
 
 * Rules repo gains generated packs from maintained public sources, each
   with upstream version, licence and checksum:

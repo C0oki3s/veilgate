@@ -181,6 +181,38 @@ CREATE TABLE IF NOT EXISTS learned_rule_history (
 CREATE INDEX IF NOT EXISTS idx_learned_history_rule ON learned_rule_history(rule_id, id);
 `
 
+// feedsDDL (v6) records provenance for public reference feeds installed
+// under <rules_dir>/verified_bots: which upstream file each pack came
+// from, its upstream version and checksum, and when this instance first
+// and last loaded it. Feeds do not create learned rules, so they live in
+// their own tables rather than in rule_sources.
+const feedsDDL = `
+CREATE TABLE IF NOT EXISTS public_feeds (
+	id           INTEGER PRIMARY KEY,
+	name         TEXT    NOT NULL UNIQUE CHECK (length(name) > 0),
+	kind         TEXT    NOT NULL CHECK (kind IN ('verified_bot_ranges','crawler_user_agents')),
+	upstream_url TEXT    NOT NULL,
+	license      TEXT,
+	created_at   TEXT    NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS public_feed_snapshots (
+	id               INTEGER PRIMARY KEY,
+	feed_id          INTEGER NOT NULL REFERENCES public_feeds(id) ON DELETE CASCADE,
+	pack_path        TEXT    NOT NULL,
+	pack_sha256      TEXT    NOT NULL CHECK (length(pack_sha256) = 64),
+	upstream_version TEXT,
+	upstream_sha256  TEXT,
+	entry_count      INTEGER NOT NULL CHECK (entry_count >= 0),
+	fetched_at       TEXT,
+	first_loaded_at  TEXT    NOT NULL,
+	last_loaded_at   TEXT    NOT NULL,
+	UNIQUE (feed_id, pack_sha256)
+);
+CREATE INDEX IF NOT EXISTS idx_feed_snapshots_feed ON public_feed_snapshots(feed_id, last_loaded_at);
+`
+
 // schemaVersion 5 adds the learned rule tables and retires
-// rule_candidates (migrated by migrateLegacyCandidates).
-const schemaVersion = 5
+// rule_candidates (migrated by migrateLegacyCandidates); 6 adds the
+// public feed provenance tables.
+const schemaVersion = 6
