@@ -59,7 +59,7 @@ or catch-all (`/0`) prefix, or fewer entries than a per-feed minimum. A
 truncated or emptied upstream file therefore cannot turn real crawlers
 into "spoofed" ones. Packs are written atomically (temp file + rename).
 
-A running proxy hot-reloads the directory. Refresh the ranges regularly,
+A running proxy hot-reloads the directory, including when it is first created after startup, removed (verification turns off) or recreated. Refresh the ranges regularly,
 for example with a daily cron or systemd timer running
 `veilgate feeds update`. Google changes them often, and a stale range list
 shows up as `spoofed_crawler` on real Googlebot.
@@ -143,7 +143,7 @@ Verifiable bots are matched by case-insensitive token, then by CIDR.
 The ~1,500 declared patterns run through an Aho-Corasick prefilter on
 each pattern's required literal, so only candidates run their regular
 expression. Results are cached per User-Agent. On the lab machine a new
-User-Agent costs about 13 µs and a cached one about 1 µs. Patterns that
+User-Agent costs about 13 µs and a cached one about 1 µs. Each candidate pattern runs at most once per User-Agent, and only the first 2 KB of the header is matched, so a hostile header that repeats a candidate literal stays linear (a 140 KB one costs about 1 ms). Patterns that
 Go's RE2 cannot compile (look-arounds) or that match the empty string are
 dropped when the pack is generated.
 

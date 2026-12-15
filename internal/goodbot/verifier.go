@@ -16,6 +16,7 @@ import (
 	"context"
 	"net"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -227,9 +228,18 @@ func (v *Verifier) Classify(ctx context.Context, ip, ua string) Result {
 	return Result{}
 }
 
+// maxDeclaredUA caps how much of a User-Agent the declared patterns see.
+// Real crawler UAs are a few hundred bytes; the cap bounds regexp work on
+// hostile multi-kilobyte headers and makes long UAs with a varying tail
+// share one cache entry.
+const maxDeclaredUA = 2048
+
 func (v *Verifier) matchDeclared(ua string) int {
 	if len(v.declared) == 0 {
 		return -1
+	}
+	if len(ua) > maxDeclaredUA {
+		ua = ua[:maxDeclaredUA]
 	}
 	v.uaMu.Lock()
 	if i, ok := v.uaCache[ua]; ok {
@@ -237,22 +247,35 @@ func (v *Verifier) matchDeclared(ua string) int {
 		return i
 	}
 	v.uaMu.Unlock()
-	// First (lowest index) matching pattern wins, as in the upstream list.
-	idx := -1
-	try := func(id int32) {
-		if (idx < 0 || int(id) < idx) && v.declared[id].re.MatchString(ua) {
-			idx = int(id)
-		}
-	}
+
+	// Collect each candidate pattern once — the prefilter reports one hit
+	// per literal occurrence, and re-running a failing regexp per
+	// occurrence is quadratic on a UA that repeats the literal — then test
+	// them in list order: the first (lowest index) match wins, as in the
+	// upstream list.
+	var cand []int32
 	if v.ac != nil {
-		v.ac.candidates(ua, try)
+		seen := make(map[int32]struct{}, 4)
+		v.ac.candidates(ua, func(id int32) {
+			if _, dup := seen[id]; !dup {
+				seen[id] = struct{}{}
+				cand = append(cand, id)
+			}
+		})
 	}
-	for _, id := range v.slow {
-		if idx >= 0 && int(id) > idx {
+	cand = append(cand, v.slow...)
+	slices.Sort(cand)
+	idx := -1
+	for i, id := range cand {
+		if i > 0 && id == cand[i-1] {
+			continue
+		}
+		if v.declared[id].re.MatchString(ua) {
+			idx = int(id)
 			break
 		}
-		try(id)
 	}
+
 	v.uaMu.Lock()
 	if len(v.uaCache) >= uaCacheMax {
 		v.uaCache = make(map[string]int)

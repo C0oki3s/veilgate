@@ -2,6 +2,7 @@ package rules
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -33,6 +34,11 @@ type Watcher struct {
 	// When an fsnotify event arrives from a subdirectory, the event is
 	// dispatched to the named handler instead of looking up by basename.
 	subdirMap map[string]string
+
+	// named maps a subdirectory basename (relative to dir) → handler name
+	// for WatchSubdir. Such directories are watched as soon as they exist,
+	// including when they are created or recreated after startup.
+	named map[string]string
 
 	pendingMu sync.Mutex
 	pending   map[string]*time.Timer
@@ -67,6 +73,7 @@ func NewWatcher(dir string) (*Watcher, error) {
 		handlers:  make(map[string]func() error),
 		debounce:  500 * time.Millisecond,
 		subdirMap: make(map[string]string),
+		named:     make(map[string]string),
 		pending:   make(map[string]*time.Timer),
 		seq:       make(map[string]uint64),
 	}, nil
@@ -97,6 +104,23 @@ func (w *Watcher) AddSubdir(subdir, handlerName string) error {
 	return nil
 }
 
+// WatchSubdir watches dir/name for YAML changes and fires handlerName on
+// them. Unlike AddSubdir the directory need not exist yet: when it is
+// created (or deleted and recreated) under the rules dir, the watch is
+// added and the handler fires once so the new contents load. Call before
+// Run.
+func (w *Watcher) WatchSubdir(name, handlerName string) error {
+	if w == nil {
+		return nil
+	}
+	w.named[name] = handlerName
+	sub := filepath.Join(w.dir, name)
+	if info, err := os.Stat(sub); err == nil && info.IsDir() {
+		return w.AddSubdir(sub, handlerName)
+	}
+	return nil
+}
+
 // Stats returns a snapshot of reload counters.
 func (w *Watcher) Stats() (ok, fail uint64) {
 	if w == nil {
@@ -119,9 +143,41 @@ func (w *Watcher) Run(ctx context.Context, onError func(filename string, err err
 			if !ok {
 				return
 			}
+			// A named subdirectory was removed (or renamed away): forget its
+			// watch and reload so the subsystem sees it is gone.
+			if ev.Op&(fsnotify.Remove|fsnotify.Rename) != 0 && filepath.Clean(filepath.Dir(ev.Name)) == filepath.Clean(w.dir) {
+				if handler, ok := w.named[filepath.Base(ev.Name)]; ok {
+					if _, err := os.Stat(ev.Name); os.IsNotExist(err) {
+						delete(w.subdirMap, filepath.Clean(ev.Name))
+						if _, ok := w.handlers[handler]; ok {
+							w.schedule(handler, onError)
+						}
+						continue
+					}
+				}
+			}
 			// Only act on writes/creates/renames — ignore chmod.
 			if ev.Op&(fsnotify.Write|fsnotify.Create|fsnotify.Rename) == 0 {
 				continue
+			}
+			// A named subdirectory appeared (or was recreated): watch it and
+			// load whatever it already contains.
+			if ev.Op&(fsnotify.Create|fsnotify.Rename) != 0 && filepath.Clean(filepath.Dir(ev.Name)) == filepath.Clean(w.dir) {
+				if handler, ok := w.named[filepath.Base(ev.Name)]; ok {
+					if info, err := os.Stat(ev.Name); err == nil && info.IsDir() {
+						if err := w.fsw.Add(ev.Name); err != nil {
+							if onError != nil {
+								onError(filepath.Base(ev.Name), err)
+							}
+						} else {
+							w.subdirMap[filepath.Clean(ev.Name)] = handler
+						}
+						if _, ok := w.handlers[handler]; ok {
+							w.schedule(handler, onError)
+						}
+						continue
+					}
+				}
 			}
 			// Determine which handler name to fire.
 			// First check whether the event came from a watched subdirectory;

@@ -1035,24 +1035,16 @@ func main() {
 			}
 			return syncLearned("reload")
 		})
+		// verified_bots/ is usually installed after the first start (by
+		// `veilgate feeds update`); WatchSubdir picks it up when it appears.
 		w.Register(rules.VerifiedBotsDir, func() error { return loadVerifiedBots("reload") })
-		if cfg.RulesDir != "" {
-			vbDir := filepath.Join(cfg.RulesDir, rules.VerifiedBotsDir)
-			if info, err := os.Stat(vbDir); err == nil && info.IsDir() {
-				if err := w.AddSubdir(vbDir, rules.VerifiedBotsDir); err != nil {
-					log.Warn().Err(err).Str("dir", vbDir).Msg("could not watch verified_bots/ subdir")
-				}
-			}
+		if err := w.WatchSubdir(rules.VerifiedBotsDir, rules.VerifiedBotsDir); err != nil {
+			log.Warn().Err(err).Str("dir", rules.VerifiedBotsDir).Msg("could not watch verified_bots/ subdir")
 		}
-		// If learned/ subdirectory already exists, watch it so community
-		// rule files added by update-rules hot-reload without a restart.
-		if cfg.RulesDir != "" {
-			learnedSubdir := filepath.Join(cfg.RulesDir, "learned")
-			if info, err := os.Stat(learnedSubdir); err == nil && info.IsDir() {
-				if err := w.AddSubdir(learnedSubdir, rules.LegacyLearnedFile); err != nil {
-					log.Warn().Err(err).Str("dir", learnedSubdir).Msg("could not watch learned/ subdir")
-				}
-			}
+		// learned/ packs added by update-rules hot-reload without a restart,
+		// including when the directory is created after startup.
+		if err := w.WatchSubdir("learned", rules.LegacyLearnedFile); err != nil {
+			log.Warn().Err(err).Str("dir", "learned").Msg("could not watch learned/ subdir")
 		}
 		withRecover("rules.watcher", func() {
 			w.Run(rootCtx, func(name string, err error) {

@@ -4,8 +4,10 @@ import (
 	"context"
 	"math/rand"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/C0oki3s/veilgate/internal/rules"
 )
@@ -76,5 +78,35 @@ func TestACMatcherOverlaps(t *testing.T) {
 	m.candidates("ushers", func(id int32) { seen[id] = true })
 	if !seen[0] || !seen[1] || !seen[3] || seen[2] {
 		t.Fatalf("ushers -> %v", seen)
+	}
+}
+
+// A UA repeating a candidate literal whose regexp never matches must cost
+// linear, not quadratic, time (CR-2: 140 KB took 68 s before the fix).
+func TestRepeatedLiteralIsLinear(t *testing.T) {
+	vb := &rules.VerifiedBots{Packs: []rules.BotPack{{Source: rules.FeedSource{Name: "t"},
+		Crawlers: []rules.DeclaredCrawler{{Pattern: `ContextualBot[\s\S]*outcomes\.net`}, {Pattern: "AhrefsBot"}}}}}
+	v, _ := New(vb, nil)
+	ua := strings.Repeat("ContextualBot ", 10000) // 140 KB
+	start := time.Now()
+	for i := 0; i < 20; i++ {
+		v.Classify(context.Background(), "1.2.3.4", ua+strconv.Itoa(i)) // distinct UAs defeat the cache
+	}
+	if el := time.Since(start); el > 2*time.Second {
+		t.Fatalf("20 hostile UAs took %v", el)
+	}
+	// The cap keeps matching on the head of the UA.
+	if r := v.Classify(context.Background(), "1.2.3.4", "AhrefsBot "+strings.Repeat("x", 10000)); r.Status != Declared {
+		t.Fatalf("long declared UA: %+v", r)
+	}
+}
+
+func BenchmarkHostileRepeatedLiteral(b *testing.B) {
+	vb := &rules.VerifiedBots{Packs: []rules.BotPack{{Source: rules.FeedSource{Name: "t"},
+		Crawlers: []rules.DeclaredCrawler{{Pattern: `ContextualBot[\s\S]*outcomes\.net`}}}}}
+	v, _ := New(vb, nil)
+	ua := strings.Repeat("ContextualBot ", 1000)
+	for i := 0; i < b.N; i++ {
+		v.Classify(context.Background(), "1.2.3.4", ua+strconv.Itoa(i))
 	}
 }
