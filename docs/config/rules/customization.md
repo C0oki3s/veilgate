@@ -77,7 +77,7 @@ active. Empty lists are valid and mean "no entries".
 | `dashboard.yaml` | yes | `dashboardHolder.Store()` | Affects dashboard layout and charts. |
 | `tls_fingerprints.yaml` | yes, when TLS DB exists | `tlsDB.Apply()` | Registered only when TLS fingerprinting is enabled. |
 | `payloads.yaml` | no current watcher registration | loaded by `payloads.NewLibraryFromDir()` | Restart required for payload library changes. |
-| `learned.yaml` | miner-managed | `ml.Miner` reads/writes | Active flags are picked up by miner workflow, not a generic watcher. |
+| `learned/` packs | synced | `learned.Sync` | Hot-reloaded: changed packs are re-synced into the database and the classifier is reseeded. |
 
 ## Rule File Reference
 
@@ -94,7 +94,7 @@ active. Empty lists are valid and mean "no entries".
 | `challenge.yaml` | Challenge HTML, cookie, token, verify endpoint, SPA response. | `internal/challenge` |
 | `ml.yaml` | Online ML, path redaction, miner settings. | `internal/ml` |
 | `dashboard.yaml` | Built-in dashboard layout and Prometheus panels. | `internal/telemetry/dashboard.go` |
-| `learned.yaml` | Miner candidates and operator-promoted learned rules. | `internal/ml`, `internal/rules` |
+| `learned/` packs | Community learned rules, synced into the `learned_rules` table. | `internal/learned`, `internal/persist` |
 
 ## Customization Workflow
 
@@ -585,7 +585,7 @@ miner output, and path redaction.
 
 - ML is additive, not the primary enforcement engine.
 - Treat miner output as suggestions.
-- Review `learned.yaml` before setting candidates active.
+- Review proposals with `veilgate learned list` before promoting them.
 - Keep path redaction enabled in production.
 
 ### Validation
@@ -622,33 +622,34 @@ colors, and score display thresholds.
 curl -i http://127.0.0.1:9090/
 ```
 
-## `rules/learned.yaml`
+## `rules/learned/` packs
 
-Syntax:  learned-rule candidate file  
-Default: embedded empty candidate list  
-Context: miner workflow
+Syntax:  learned-rule pack files (`candidates: []`)  
+Default: none  
+Context: synced into the persist database
 
-Stores candidate feature buckets emitted by the ML miner. Operators promote a
-candidate by setting `active: true`. Active flags are also mirrored into the
-SQLite `rule_candidates` table when persistence is enabled.
+Community and operator packs are synced into the `learned_rules` table at
+startup and whenever a file under `learned/` changes. The database is the only
+runtime source of truth; the miner records its proposals there and never writes
+YAML. Review and decide with `veilgate learned`.
 
 ### Code path
 
-- [`internal/rules/extra_loaders.go`](../../../internal/rules/extra_loaders.go)
+- [`internal/learned/sync.go`](../../../internal/learned/sync.go)
+- [`internal/persist/learned.go`](../../../internal/persist/learned.go)
 - [`internal/ml/miner.go`](../../../internal/ml/miner.go)
-- [`internal/persist/store.go`](../../../internal/persist/store.go)
 
 ### Operational notes
 
 - Do not auto-promote unless you have a review process.
-- Check support and posterior before activation.
-- Learned candidates may expose path shapes or header patterns; treat the file
-  as sensitive operational data.
+- Check support and posterior before promoting.
+- Learned rules may expose path shapes or header patterns; treat exports as
+  sensitive operational data.
 
 ### Validation
 
 ```bash
-sed -n '1,40p' ~/.veilgate/rules/learned.yaml
+veilgate learned list -config /etc/veilgate/veilgate.yaml -limit 20
 curl http://127.0.0.1:9090/metrics | grep veilgate_miner_candidates_total
 ```
 

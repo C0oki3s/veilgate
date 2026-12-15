@@ -84,27 +84,30 @@
 
 {{/* ── ML rule candidates (correlation fitting) ──────────────────────── */}}
 <div class="row between mb-3">
-  <div class="section-heading">ML Rule Candidates <span class="dim text-xs">({{len $d.Candidates}})</span></div>
+  <div class="section-heading">Learned Rules <span class="dim text-xs">({{len $d.Candidates}})</span></div>
 </div>
 <p class="dim text-xs mb-3" style="max-width:680px">
-  Raw feature→label correlations mined from the rollup table. Posterior is the probability a request is an
-  agent given the feature bucket; support is the number of observations.
+  Rules proposed by the ML miner or shipped in community packs. Posterior is the probability a request is an
+  agent given the feature bucket; support is the number of observations. Review them with
+  <span class="mono">veilgate learned list</span>, then <span class="mono">promote</span> or <span class="mono">reject</span> by id.
 </p>
 {{if $d.Candidates}}
 <div class="card" style="overflow:hidden">
   <div class="table-scroll">
     <table class="table">
       <thead>
-        <tr><th>Feature</th><th>Bucket</th><th>Posterior</th><th>Support</th><th>Status</th></tr>
+        <tr><th>ID</th><th>Source</th><th>Feature</th><th>Bucket</th><th>Posterior</th><th>Support</th><th>Status</th></tr>
       </thead>
       <tbody>
         {{range $d.Candidates}}
         <tr>
+          <td class="mono text-xs">{{.ID}}</td>
+          <td class="text-xs">{{.SourceKind}}</td>
           <td class="mono text-xs">{{.Feature}}</td>
           <td class="mono text-xs">{{.Bucket}}</td>
           <td><span class="pill {{if ge .Posterior 0.8}}pill-success{{else}}pill-neutral{{end}}">{{pct .Posterior}}</span></td>
           <td class="mono text-xs">{{.Support}}</td>
-          <td>{{if .Active}}<span class="pill pill-accent">active</span>{{else}}<span class="pill">pending</span>{{end}}</td>
+          <td><span class="pill {{if eq .Status "active"}}pill-accent{{else if eq .Status "rejected"}}pill-danger{{else if eq .Status "retired"}}pill-neutral{{end}}">{{.Status}}</span></td>
         </tr>
         {{end}}
       </tbody>
@@ -113,7 +116,7 @@
 </div>
 {{else}}
 <div class="empty-state card">
-  <div class="empty-sub">No rule candidates mined yet.</div>
+  <div class="empty-sub">No learned rules yet.</div>
 </div>
 {{end}}
 

@@ -37,8 +37,24 @@ type Bayes struct {
 	// so we don't rebuild it on every Posterior call.
 	vocab map[string]int
 
-	smoothing   float64
+	smoothing    float64
 	totalEntries int // cached count of distinct (feature, bucket) pairs
+
+	// Seed layer: priors from active learned rules. Kept apart from the
+	// observed counts so it can be replaced atomically on reload (never
+	// accumulated) and so the miner only ever mines observed evidence.
+	seeds         map[string]map[string][2]int
+	seedAgent     int
+	seedHuman     int
+	seedOnlyVocab map[string]int // seed buckets per feature with no observed counts
+}
+
+// SeedCount is one prior entry for ReplaceSeeds.
+type SeedCount struct {
+	Feature string
+	Bucket  string
+	Agent   int
+	Human   int
 }
 
 // NewBayes constructs an empty classifier.
@@ -47,9 +63,11 @@ func NewBayes(laplace float64) *Bayes {
 		laplace = 1.0
 	}
 	return &Bayes{
-		counts:    make(map[string]map[string][2]int),
-		vocab:     make(map[string]int),
-		smoothing: laplace,
+		counts:        make(map[string]map[string][2]int),
+		vocab:         make(map[string]int),
+		smoothing:     laplace,
+		seeds:         make(map[string]map[string][2]int),
+		seedOnlyVocab: make(map[string]int),
 	}
 }
 
@@ -85,6 +103,9 @@ func (b *Bayes) Update(v Vec, label string) {
 		if !seen {
 			b.vocab[f.Name]++
 			b.totalEntries++
+			if _, seeded := b.seeds[f.Name][f.Bucket]; seeded {
+				b.seedOnlyVocab[f.Name]--
+			}
 			if b.totalEntries > MaxBayesEntries {
 				b.evictLowest()
 			}
@@ -124,6 +145,9 @@ outer:
 		return
 	}
 	delete(b.counts[minFeat], minBucket)
+	if _, seeded := b.seeds[minFeat][minBucket]; seeded {
+		b.seedOnlyVocab[minFeat]++
+	}
 	b.vocab[minFeat]--
 	if b.vocab[minFeat] <= 0 {
 		delete(b.vocab, minFeat)
@@ -149,27 +173,29 @@ func (b *Bayes) TotalEntries() int {
 func (b *Bayes) Posterior(v Vec) float64 {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
-	if b.total == 0 || len(v.Categorical) == 0 {
+	agentN := b.agentCount + b.seedAgent
+	humanN := b.humanCount + b.seedHuman
+	total := agentN + humanN
+	if total == 0 || len(v.Categorical) == 0 {
 		return 0.5
 	}
 
 	// Start with log-priors.
-	pA := math.Log(float64(b.agentCount+1)) - math.Log(float64(b.total+2))
-	pH := math.Log(float64(b.humanCount+1)) - math.Log(float64(b.total+2))
+	pA := math.Log(float64(agentN+1)) - math.Log(float64(total+2))
+	pH := math.Log(float64(humanN+1)) - math.Log(float64(total+2))
 
 	for _, f := range v.Categorical {
-		m := b.counts[f.Name]
-		vocab := b.vocab[f.Name]
-		if vocab == 0 {
+		vocab := b.vocab[f.Name] + b.seedOnlyVocab[f.Name]
+		if vocab <= 0 {
 			vocab = 1
 		}
-		pair := m[f.Bucket] // zero-value if unseen; Laplace smooths this
+		pair := b.effectivePair(f.Name, f.Bucket) // zero-value if unseen; Laplace smooths this
 
 		// P(bucket | agent) and P(bucket | human).
 		pA += math.Log(float64(pair[0])+b.smoothing) -
-			math.Log(float64(b.agentCount)+b.smoothing*float64(vocab))
+			math.Log(float64(agentN)+b.smoothing*float64(vocab))
 		pH += math.Log(float64(pair[1])+b.smoothing) -
-			math.Log(float64(b.humanCount)+b.smoothing*float64(vocab))
+			math.Log(float64(humanN)+b.smoothing*float64(vocab))
 	}
 	// Convert log-odds to probability.
 	// P = e^pA / (e^pA + e^pH); compute stably.
@@ -183,67 +209,85 @@ func (b *Bayes) Posterior(v Vec) float64 {
 	return 1.0 / (1.0 + math.Exp(-diff))
 }
 
-// FeatureAgentProb returns P(agent | feature=bucket) for miner use.
-// Returns (posterior, support) where support is agent+human counts for
-// that bucket.
+// effectivePair returns observed + seeded counts. Caller holds b.mu.
+func (b *Bayes) effectivePair(feature, bucket string) [2]int {
+	o := b.counts[feature][bucket]
+	sd := b.seeds[feature][bucket]
+	return [2]int{o[0] + sd[0], o[1] + sd[1]}
+}
+
+// FeatureAgentProb returns P(agent | feature=bucket) over observed and
+// seeded counts, with its support. Returns (0, 0) for an unknown bucket.
 func (b *Bayes) FeatureAgentProb(name, bucket string) (float64, int) {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
-	if b.total == 0 {
-		return 0, 0
-	}
-	m, ok := b.counts[name]
-	if !ok {
-		return 0, 0
-	}
-	pair := m[bucket]
-	a, h := pair[0], pair[1]
-	support := a + h
+	pair := b.effectivePair(name, bucket)
+	support := pair[0] + pair[1]
 	if support == 0 {
 		return 0, 0
 	}
 	// Bayesian estimate with Beta(1,1) prior to avoid 0/1 on tiny support.
-	return float64(a+1) / float64(support+2), support
+	return float64(pair[0]+1) / float64(support+2), support
 }
 
-// Seed primes the classifier with pre-computed (feature, bucket) counts
-// derived from a learned candidate's posterior and support values. It is
-// used at startup to warm up the classifier with community-contributed
-// or operator-promoted rules before any live traffic is observed.
-//
-// agentCount and humanCount are additive — calling Seed twice for the
-// same bucket accumulates counts rather than replacing them.
-func (b *Bayes) Seed(feature, bucket string, agentCount, humanCount int) {
-	if agentCount < 0 {
-		agentCount = 0
+// ReplaceSeeds swaps the whole seed layer for entries. Calling it again
+// with the same entries leaves the model unchanged — seeds are never
+// accumulated. Duplicate (feature, bucket) entries are summed; callers
+// that want one prior per pair should deduplicate first.
+func (b *Bayes) ReplaceSeeds(entries []SeedCount) {
+	seeds := make(map[string]map[string][2]int)
+	agent, human := 0, 0
+	for _, e := range entries {
+		if e.Agent < 0 {
+			e.Agent = 0
+		}
+		if e.Human < 0 {
+			e.Human = 0
+		}
+		if e.Feature == "" || e.Agent+e.Human == 0 {
+			continue
+		}
+		m, ok := seeds[e.Feature]
+		if !ok {
+			m = make(map[string][2]int)
+			seeds[e.Feature] = m
+		}
+		p := m[e.Bucket]
+		p[0] += e.Agent
+		p[1] += e.Human
+		m[e.Bucket] = p
+		agent += e.Agent
+		human += e.Human
 	}
-	if humanCount < 0 {
-		humanCount = 0
-	}
-	if agentCount+humanCount == 0 {
-		return
-	}
+
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	m, ok := b.counts[feature]
-	if !ok {
-		m = make(map[string][2]int)
-		b.counts[feature] = m
+	b.seeds = seeds
+	b.seedAgent, b.seedHuman = agent, human
+	b.seedOnlyVocab = make(map[string]int)
+	for feat, m := range seeds {
+		for bucket := range m {
+			if _, observed := b.counts[feat][bucket]; !observed {
+				b.seedOnlyVocab[feat]++
+			}
+		}
 	}
-	existing := m[bucket]
-	if existing[0] == 0 && existing[1] == 0 {
-		b.vocab[feature]++
-		b.totalEntries++
-	}
-	existing[0] += agentCount
-	existing[1] += humanCount
-	m[bucket] = existing
-	b.agentCount += agentCount
-	b.humanCount += humanCount
-	b.total += agentCount + humanCount
 }
 
-// Snapshot holds a read-only view of the counts for the miner.
+// SeedEntries reports the number of (feature, bucket) pairs in the seed layer.
+func (b *Bayes) SeedEntries() int {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	n := 0
+	for _, m := range b.seeds {
+		n += len(m)
+	}
+	return n
+}
+
+// Snapshot holds a read-only view of the observed counts for the miner.
+// Seeds are deliberately excluded so a prior can never be re-proposed as
+// a discovery.
 type Snapshot struct {
 	Agent, Human, Total int
 	Counts              map[string]map[string][2]int
@@ -253,9 +297,9 @@ func (b *Bayes) Snapshot() Snapshot {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
 	out := Snapshot{
-		Agent: b.agentCount,
-		Human: b.humanCount,
-		Total: b.total,
+		Agent:  b.agentCount,
+		Human:  b.humanCount,
+		Total:  b.total,
 		Counts: make(map[string]map[string][2]int, len(b.counts)),
 	}
 	for k, m := range b.counts {

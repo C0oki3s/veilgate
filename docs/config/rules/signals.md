@@ -494,4 +494,4 @@ curl -sS http://127.0.0.1:9090/metrics \
 
 ---
 
-*Previous: [`rules/learned.yaml`](learned.md) | Next: [`rules/detector.yaml`](detector.md)*
+*Previous: [Learned rules](learned.md) | Next: [`rules/detector.yaml`](detector.md)*

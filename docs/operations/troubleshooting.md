@@ -83,8 +83,8 @@ sudo ausearch -m avc -ts recent | tail -40
 
 ## `update-rules` or miner cannot write rules
 
-**Symptom:** `veilgate update-rules` fails with permission errors, or logs show
-the miner cannot write `learned.yaml`.
+**Symptom:** `veilgate update-rules` fails with permission errors. (Since
+v1.2.0 the miner writes to the persist database, not the rules directory.)
 
 The packaged config uses `rules_dir: "~/.veilgate/rules"`. Under systemd, that
 resolves to `/var/lib/veilgate/.veilgate/rules` because the `veilgate` user's

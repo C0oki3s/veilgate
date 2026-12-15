@@ -29,11 +29,12 @@ import (
 	"github.com/C0oki3s/veilgate/internal/config"
 	"github.com/C0oki3s/veilgate/internal/detector"
 	"github.com/C0oki3s/veilgate/internal/h2fp"
+	"github.com/C0oki3s/veilgate/internal/learned"
 	"github.com/C0oki3s/veilgate/internal/ml"
-	"github.com/C0oki3s/veilgate/internal/recommender"
 	"github.com/C0oki3s/veilgate/internal/payloads"
 	"github.com/C0oki3s/veilgate/internal/persist"
 	"github.com/C0oki3s/veilgate/internal/proxy"
+	"github.com/C0oki3s/veilgate/internal/recommender"
 	"github.com/C0oki3s/veilgate/internal/rules"
 	"github.com/C0oki3s/veilgate/internal/tarpit"
 	"github.com/C0oki3s/veilgate/internal/telemetry"
@@ -267,6 +268,8 @@ func main() {
 		case "forget":
 			runForget(os.Args[2:])
 			return
+		case "learned":
+			os.Exit(runLearned(os.Args[2:], os.Stdout, os.Stderr))
 		case "update-rules":
 			runUpdateRules(os.Args[2:])
 			return
@@ -471,12 +474,12 @@ func main() {
 			seedHash = last
 			defer fileW.Close()
 		}
+		// The SQL backend extends audit_log's chain from the table's own
+		// head inside one transaction (other processes append too), so the
+		// logger's head only seeds the file chain.
 		var sqlW audit.Writer
 		if store != nil {
 			sqlW = &audit.SQLBackend{DB: store}
-			if h := store.LastAuditHash(); h != "" {
-				seedHash = h
-			}
 		}
 		auditLog = audit.NewLogger(fileW, sqlW)
 		auditLog.SetSeedHash(seedHash)
@@ -514,13 +517,44 @@ func main() {
 		log.Info().Msg("ML path redaction active (UUIDs / IDs / hex / tokens scrubbed)")
 	}
 
-	// Load learned rules (miner output + community rules from learned/)
-	// and seed the Bayes classifier so active candidates take effect
-	// immediately — before the burn-in period fills from live traffic.
-	if learned, err := rules.LoadLearned(cfg.RulesDir); err != nil {
-		log.Warn().Err(err).Msg("failed to load learned rules at startup")
-	} else if n := mlScorer.SeedFromLearned(learned.Candidates); n > 0 {
-		log.Info().Int("candidates", n).Msg("seeded Bayes from learned rules")
+	// Learned rules live in the persist store. Sync community packs from
+	// <rules_dir>/learned (and the active entries of a legacy learned.yaml)
+	// into it, then load the active rules as classifier seeds. Both steps
+	// are idempotent, so hot reloads and miner ticks reuse them.
+	reseedLearned := func(reason string) {
+		n, err := learned.ApplySeeds(store, mlScorer)
+		if err != nil {
+			log.Warn().Err(err).Str("reason", reason).Msg("load learned rule seeds")
+			return
+		}
+		log.Info().Int("seeds", n).Str("reason", reason).Msg("learned rule seeds applied")
+	}
+	syncLearned := func(reason string) error {
+		rep, err := learned.Sync(store, cfg.RulesDir)
+		ev := log.Info()
+		if err != nil {
+			ev = log.Warn().Err(err)
+		}
+		ev.Str("reason", reason).Int("packs", rep.Packs).Int("unchanged", rep.Unchanged).
+			Int("failed", rep.Failed).Int("inserted", rep.Inserted).Int("updated", rep.Updated).
+			Int("status_changes", rep.Changed).Int("retired", rep.Retired).
+			Int("legacy_imported", rep.LegacyImported).Msg("learned rules synced")
+		if rep.LegacyFound {
+			log.Warn().Str("file", filepath.Join(cfg.RulesDir, rules.LegacyLearnedFile)).
+				Msg("legacy learned.yaml is deprecated: its active entries were imported into the database; " +
+					"manage rules with `veilgate learned` and delete the file")
+		}
+		reseedLearned(reason)
+		return err
+	}
+	if store != nil {
+		_ = syncLearned("startup")
+	} else {
+		log.Warn().Msg("persistence disabled: learned rules and the ML miner are inactive (set persist.enabled)")
+	}
+	if m := mlHolder.Load(); m != nil && m.Miner.WritePath != "" {
+		log.Warn().Str("write_path", m.Miner.WritePath).
+			Msg("ml.yaml miner.write_path is deprecated and ignored: miner proposals are stored in the database")
 	}
 
 	// Background GC for stale client state + cardinality gauges.
@@ -675,8 +709,15 @@ func main() {
 		}
 	})
 
-	// Rule miner — proposes candidates into rules/learned.yaml.
-	miner := ml.NewMiner(mlScorer.Bayes(), mlHolder, store, cfg.RulesDir)
+	// Rule miner — records proposals in learned_rules (persist store).
+	// Reseeding after each pass applies auto-promotions and decisions
+	// made with `veilgate learned` without a restart.
+	miner := ml.NewMiner(mlScorer.Bayes(), mlHolder, store)
+	miner.AfterTick = func(res persist.MinerRunResult) {
+		log.Info().Int64("run", res.RunID).Int("proposed", res.Proposed).
+			Int("refreshed", res.Refreshed).Int("auto_promoted", res.AutoPromoted).Msg("miner run recorded")
+		reseedLearned("miner")
+	}
 	withRecover("miner", func() {
 		miner.Run(rootCtx, func(err error) {
 			log.Warn().Err(err).Msg("miner tick")
@@ -951,23 +992,20 @@ func main() {
 				return nil
 			})
 		}
-		// learned.yaml + learned/ subdir — reload seeds the Bayes classifier.
-		w.Register("learned.yaml", func() error {
-			learned, err := rules.LoadLearned(cfg.RulesDir)
-			if err != nil {
-				return err
+		// learned/ packs (and a legacy learned.yaml) — re-sync into the
+		// store and reseed. Unchanged packs are skipped by checksum.
+		w.Register(rules.LegacyLearnedFile, func() error {
+			if store == nil {
+				return nil
 			}
-			if n := mlScorer.SeedFromLearned(learned.Candidates); n > 0 {
-				log.Info().Int("candidates", n).Msg("reseeded Bayes from learned rules")
-			}
-			return nil
+			return syncLearned("reload")
 		})
 		// If learned/ subdirectory already exists, watch it so community
 		// rule files added by update-rules hot-reload without a restart.
 		if cfg.RulesDir != "" {
 			learnedSubdir := filepath.Join(cfg.RulesDir, "learned")
 			if info, err := os.Stat(learnedSubdir); err == nil && info.IsDir() {
-				if err := w.AddSubdir(learnedSubdir, "learned.yaml"); err != nil {
+				if err := w.AddSubdir(learnedSubdir, rules.LegacyLearnedFile); err != nil {
 					log.Warn().Err(err).Str("dir", learnedSubdir).Msg("could not watch learned/ subdir")
 				}
 			}

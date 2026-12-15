@@ -141,7 +141,7 @@ implemented. Deferred.
 
 ### 3.6 Cross-deployment learned-rule sharing — won't fix
 
-Sharing `learned.yaml` candidates across operators is a network-effects
+Sharing learned-rule candidates across operators automatically is a network-effects
 question with a privacy cost we don't want to pay. Each deployment is
 its own model. Documented as a non-goal.
 

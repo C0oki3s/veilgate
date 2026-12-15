@@ -122,13 +122,11 @@ http://localhost:9090/
 
 ## Docker / Container
 
-The official image is `ghcr.io/c0oki3s/veilgate:latest`. It runs as root so
-the ML miner can always write `learned.yaml` to the mounted rules directory
-without any host-side permission changes.
+The official image is `ghcr.io/c0oki3s/veilgate:latest`.
 
-When you mount a rules directory you **must not** use `:ro` — the miner writes
-to `learned.yaml` on every tick and will log a `WRN miner tick error` if the
-filesystem is read-only.
+Since v1.2.0 nothing writes into the rules directory: the ML miner stores its
+proposals in the persist database. The rules directory can be mounted
+read-only (`:ro`). The persist directory (`persist.path`) must stay writable.
 
 ### Minimum run command
 
@@ -164,10 +162,10 @@ docker logs veilgate-admin 2>&1 | grep 'one-time password'
 | Host path | Container path | Flags | Why |
 | --- | --- | --- | --- |
 | `/etc/veilgate/veilgate.yaml` | `/etc/veilgate/veilgate.yaml` | `:ro` | Config is read-only at runtime |
-| `~/.veilgate/rules` | `/home/nonroot/.veilgate/rules` | *(writable)* | Miner writes `learned.yaml` here every tick |
+| `~/.veilgate/rules` | `/home/nonroot/.veilgate/rules` | `:ro` | Rules are only read; learned rules live in the persist database |
 | `/etc/veilgate/tokens` | `/etc/veilgate/tokens` | `:ro` | Bearer token files |
 | `/etc/veilgate/clients` | `/etc/veilgate/clients` | `:ro` | HMAC client files |
-| `/var/lib/veilgate` | `/var/lib/veilgate` | *(writable)* | SQLite store and dumps (when `persist.enabled: true`) |
+| `/var/lib/veilgate` | `/var/lib/veilgate` | *(writable)* | SQLite store (events, learned rules, miner runs) and dumps (when `persist.enabled: true`) |
 
 > **SELinux hosts (Fedora, RHEL, CentOS):** append `,z` to writable mounts and
 > `,ro,z` to read-only mounts so Docker relabels the files for container access:
@@ -176,30 +174,22 @@ docker logs veilgate-admin 2>&1 | grep 'one-time password'
 > -v /etc/veilgate/veilgate.yaml:/etc/veilgate/veilgate.yaml:ro,z
 > ```
 
-### Why the rules directory must be writable
+### Where the ML miner writes
 
-The ML miner runs on a background timer (default: every 60 minutes). After
-each tick it atomically writes candidate rules to
-`<rules_dir>/learned.yaml` via a `.tmp` rename. If the mount is read-only,
-every tick logs:
-
-```
-WRN miner tick error="miner: write learned.yaml: open .../learned.yaml.tmp: read-only file system"
-```
-
-No candidates are persisted, the Bayes classifier never learns from live
-traffic, and the isolation forest refit buffer fills but is never committed
-to disk. The proxy continues to function, but the online learning component
-is silently disabled.
+The ML miner runs on a background timer (default: every 60 minutes) and
+records its proposals in the persist database (`persist.path`, for example
+`/var/lib/veilgate/events.db`). It never writes into the rules directory, so
+the rules mount can be read-only. Without `persist.enabled: true` the miner and
+learned-rule seeding are inactive and the proxy logs a warning at startup.
 
 ### Checking the miner is healthy
 
 ```bash
-# No WRN miner lines = writable mount is working
-docker logs veilgate 2>&1 | grep "miner"
+# One line per pass: run id, new proposals, refreshed proposals
+docker logs veilgate 2>&1 | grep "miner run recorded"
 
-# Candidates appear after enough traffic crosses min_support threshold
-docker exec veilgate cat /home/nonroot/.veilgate/rules/learned.yaml
+# Proposals appear after enough traffic crosses the min_support threshold
+docker exec veilgate veilgate learned list -config /etc/veilgate/veilgate.yaml -status proposed
 ```
 
 ## Rollout

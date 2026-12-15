@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/url"
@@ -41,19 +42,6 @@ type RollupDelta struct {
 	Feature string
 	Bucket  string
 	Label   string // "agent" or "human"
-}
-
-// Candidate is one rule candidate emitted by the miner. Active flags
-// and first_seen are persisted across restarts so operator promotions
-// survive even if rules/learned.yaml is deleted.
-type Candidate struct {
-	Feature    string
-	Bucket     string
-	Posterior  float64
-	Support    int
-	Active     bool
-	ProposedAt string
-	FirstSeen  string
 }
 
 // Store is the SQLite-backed event sink and query layer.
@@ -132,6 +120,14 @@ func Open(cfg Config) (*Store, error) {
 	pragmas.Add("_pragma", fmt.Sprintf("cache_size=-%d", cfg.WalMB*1024))
 	pragmas.Add("_pragma", "temp_store=MEMORY")
 	pragmas.Add("_pragma", "mmap_size=536870912") // 512 MiB
+	// foreign_keys is per-connection in SQLite; set it in the DSN so
+	// every pooled connection enforces the learned_rules relationships.
+	pragmas.Add("_pragma", "foreign_keys=ON")
+	// BEGIN IMMEDIATE: a transaction takes the write lock before its first
+	// read. With a deferred BEGIN, a read-then-write transaction that loses
+	// a race with another process (the CLI against a running proxy) fails
+	// with SQLITE_BUSY_SNAPSHOT, which busy_timeout cannot wait out.
+	pragmas.Add("_txlock", "immediate")
 	dsn := "file:" + cfg.Path + "?" + pragmas.Encode()
 
 	db, err := sql.Open("sqlite", dsn)
@@ -148,7 +144,11 @@ func Open(cfg Config) (*Store, error) {
 	if cfg.Path != ":memory:" {
 		_ = os.Chmod(cfg.Path, 0o600)
 	}
-	if err := ensureCandidateColumns(db); err != nil {
+	if _, err := db.Exec(learnedDDL); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("persist: learned ddl: %w", err)
+	}
+	if err := migrateLegacyCandidates(db); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("persist: migrate rule_candidates: %w", err)
 	}
@@ -383,105 +383,6 @@ func (s *Store) RecentFeatures(n int) ([]string, error) {
 		out = append(out, f)
 	}
 	return out, rows.Err()
-}
-
-// UpsertCandidate writes one miner-proposed rule. Preserves the active
-// flag and first_seen timestamp across re-proposals so operator
-// promotions survive subsequent miner ticks.
-func (s *Store) UpsertCandidate(c Candidate) error {
-	now := time.Now().UTC().Format(time.RFC3339)
-	_, err := s.db.Exec(`INSERT INTO rule_candidates
-		(feature, bucket, posterior, support, proposed_at, status, active, first_seen)
-		VALUES (?, ?, ?, ?, ?, 'pending', 0, ?)
-		ON CONFLICT(feature, bucket) DO UPDATE SET
-			posterior   = excluded.posterior,
-			support     = excluded.support,
-			proposed_at = excluded.proposed_at`,
-		c.Feature, c.Bucket, c.Posterior, c.Support, now, now,
-	)
-	return err
-}
-
-// SetCandidateActive flips the active flag on an existing candidate.
-// Called by the miner when it picks up an `active: true` change from a
-// hand-edited learned.yaml, so the flag is durable in SQLite too.
-func (s *Store) SetCandidateActive(feature, bucket string, active bool) error {
-	a := 0
-	if active {
-		a = 1
-	}
-	_, err := s.db.Exec(`UPDATE rule_candidates SET active = ? WHERE feature = ? AND bucket = ?`,
-		a, feature, bucket,
-	)
-	return err
-}
-
-// ListCandidates returns pending rule candidates sorted by posterior DESC.
-// Kept for API compatibility; callers that need the active flag should
-// use ListAllCandidates.
-func (s *Store) ListCandidates() ([]Candidate, error) {
-	return s.queryCandidates(`WHERE status = 'pending' ORDER BY posterior DESC, support DESC`)
-}
-
-// ListAllCandidates returns every candidate including active state and
-// timestamps. Active rows float to the top so operator-promoted entries
-// are easy to spot when rendering learned.yaml.
-func (s *Store) ListAllCandidates() ([]Candidate, error) {
-	return s.queryCandidates(`ORDER BY active DESC, posterior DESC, support DESC`)
-}
-
-func (s *Store) queryCandidates(tail string) ([]Candidate, error) {
-	rows, err := s.db.Query(`SELECT feature, bucket, posterior, support, active,
-		COALESCE(proposed_at, ''), COALESCE(first_seen, proposed_at, '')
-		FROM rule_candidates ` + tail)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []Candidate
-	for rows.Next() {
-		var c Candidate
-		var active int
-		if err := rows.Scan(&c.Feature, &c.Bucket, &c.Posterior, &c.Support, &active, &c.ProposedAt, &c.FirstSeen); err != nil {
-			return nil, err
-		}
-		c.Active = active == 1
-		out = append(out, c)
-	}
-	return out, rows.Err()
-}
-
-// ensureCandidateColumns applies the v2 migration idempotently so
-// pre-v2 databases pick up active/first_seen without manual SQL.
-func ensureCandidateColumns(db *sql.DB) error {
-	rows, err := db.Query(`PRAGMA table_info(rule_candidates)`)
-	if err != nil {
-		return err
-	}
-	have := map[string]bool{}
-	for rows.Next() {
-		var cid int
-		var name, typ string
-		var notnull, pk int
-		var dflt interface{}
-		if err := rows.Scan(&cid, &name, &typ, &notnull, &dflt, &pk); err != nil {
-			rows.Close()
-			return err
-		}
-		have[name] = true
-	}
-	rows.Close()
-	if !have["active"] {
-		if _, err := db.Exec(`ALTER TABLE rule_candidates ADD COLUMN active INTEGER NOT NULL DEFAULT 0`); err != nil {
-			return err
-		}
-	}
-	if !have["first_seen"] {
-		if _, err := db.Exec(`ALTER TABLE rule_candidates ADD COLUMN first_seen TEXT`); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 // PathSample is one row returned by QueryPathSamples.
@@ -1008,6 +909,65 @@ func (s *Store) AppendAudit(ts time.Time, actor, action, target, outcome, detail
 		actor, action, target, outcome, detail, meta, prevHash, hash,
 	)
 	return err
+}
+
+// AppendAuditChained extends the audit_log hash chain atomically: the
+// head is read and the new row inserted inside one immediate transaction,
+// so concurrent writers in other processes cannot fork the chain.
+func (s *Store) AppendAuditChained(ts time.Time, actor, action, target, outcome, detail, meta string,
+	hash func(prevHash string) string) error {
+	if s == nil || s.db == nil {
+		return nil
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	var prev string
+	if err := tx.QueryRow(`SELECT hash FROM audit_log ORDER BY id DESC LIMIT 1`).Scan(&prev); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if _, err := tx.Exec(`INSERT INTO audit_log
+		(ts, actor, action, target, outcome, detail, meta_json, prev_hash, hash)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		ts.UTC().Format(time.RFC3339Nano), actor, action, target, outcome, detail, meta, prev, hash(prev)); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// AuditEntries returns audit_log rows in insertion order (for chain
+// verification and tests). limit <= 0 returns all rows.
+func (s *Store) AuditEntries(limit int) ([]AuditRow, error) {
+	q := `SELECT ts, actor, action, COALESCE(target,''), outcome, COALESCE(detail,''), COALESCE(meta_json,''), prev_hash, hash
+		FROM audit_log ORDER BY id`
+	if limit > 0 {
+		q += fmt.Sprintf(" LIMIT %d", limit)
+	}
+	rows, err := s.db.Query(q)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []AuditRow
+	for rows.Next() {
+		var r AuditRow
+		var ts string
+		if err := rows.Scan(&ts, &r.Actor, &r.Action, &r.Target, &r.Outcome, &r.Detail, &r.Meta, &r.PrevHash, &r.Hash); err != nil {
+			return nil, err
+		}
+		r.Time, _ = time.Parse(time.RFC3339Nano, ts)
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// AuditRow is one audit_log row; Meta is the raw JSON object.
+type AuditRow struct {
+	Time                                         time.Time
+	Actor, Action, Target, Outcome, Detail, Meta string
+	PrevHash, Hash                               string
 }
 
 // LastAuditHash returns the most recent audit_log entry's hash so the

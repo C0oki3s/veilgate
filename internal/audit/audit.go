@@ -205,7 +205,19 @@ type SQLWriter interface {
 	AppendAudit(ts time.Time, actor, action, target, outcome, detail, meta, prevHash, hash string) error
 }
 
-// SQLBackend wraps a SQLWriter so it satisfies audit.Writer.
+// ChainedSQLWriter is implemented by stores that can extend the chain
+// atomically: read the current head, compute the entry hash from it and
+// insert, all inside one write transaction. Several processes (the
+// proxy, `veilgate learned`, `veilgate forget`) share one audit_log, so a
+// process-local chain head would fork the chain.
+type ChainedSQLWriter interface {
+	AppendAuditChained(ts time.Time, actor, action, target, outcome, detail, meta string,
+		hash func(prevHash string) string) error
+}
+
+// SQLBackend wraps a SQLWriter so it satisfies audit.Writer. When the
+// writer implements ChainedSQLWriter the SQL chain is computed from the
+// table's own head, independent of the Logger's (file) chain head.
 type SQLBackend struct{ DB SQLWriter }
 
 func (s *SQLBackend) Append(e Entry) error {
@@ -217,7 +229,31 @@ func (s *SQLBackend) Append(e Entry) error {
 		b, _ := json.Marshal(e.Meta)
 		meta = string(b)
 	}
+	if cw, ok := s.DB.(ChainedSQLWriter); ok {
+		return cw.AppendAuditChained(e.Time, e.Actor, e.Action, e.Target, e.Outcome, e.Detail, meta,
+			func(prev string) string {
+				c := e
+				c.PrevHash = prev
+				return chainHash(c)
+			})
+	}
 	return s.DB.AppendAudit(e.Time, e.Actor, e.Action, e.Target, e.Outcome, e.Detail, meta, e.PrevHash, e.Hash)
+}
+
+// VerifyChain recomputes hashes over entries in order and returns the
+// index of the first entry whose prev_hash or hash does not match, or -1.
+func VerifyChain(entries []Entry) int {
+	prev := ""
+	for i, e := range entries {
+		if i > 0 && e.PrevHash != prev {
+			return i
+		}
+		if chainHash(e) != e.Hash {
+			return i
+		}
+		prev = e.Hash
+	}
+	return -1
 }
 
 // FmtMeta is a small convenience for callers that want to embed a

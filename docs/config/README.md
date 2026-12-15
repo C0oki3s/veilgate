@@ -63,7 +63,7 @@ default.
 | `fake_data.yaml` | [rules/fake-data.md](rules/fake-data.md) | hot reload |
 | `vulnerabilities.yaml` | [rules/vulnerabilities.md](rules/vulnerabilities.md) | hot reload |
 | `dashboard.yaml` | [rules/dashboard.md](rules/dashboard.md) | hot reload |
-| `learned.yaml` | [rules/learned.md](rules/learned.md) | miner-managed |
+| `learned/` packs | [rules/learned.md](rules/learned.md) | synced into the database; rules managed with `veilgate learned` |
 
 ## Reload Semantics
 
@@ -75,7 +75,7 @@ default.
 | `signals.yaml` | hot reload ~500 ms; applies `enabled` and `points` overrides atomically |
 | `api_blueprint.yaml` / `openapi.yaml` | hot reload ~500 ms via fsnotify |
 | `payloads.yaml` | restart required; loaded by `payloads.NewLibraryFromDir()` at startup |
-| `learned.yaml` | read and written by the ML miner workflow |
+| `learned/` packs | read and synced into the persist database; never written |
 | `verifiers.hmac.clients_dir/*.secret` | hot reload on file mtime change |
 
 ## Naming Rules

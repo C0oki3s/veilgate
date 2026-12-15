@@ -36,7 +36,7 @@ files into a subdirectory to extend any list without editing core files.
 | `vulnerabilities/` | _(none required)_ | `honeypots/` |
 | `tls_fingerprints/` | _(none required)_ | `tools/`, `browsers/` |
 | `templates/` | `templates.yaml` _(optional)_ | _(any subdirectory)_ |
-| `learned/` | `learned.yaml` _(optional)_ | `attack/`, `tools/`, etc. |
+| `learned/` | _(none; a root `learned.yaml` is legacy and imported once)_ | `attack/`, `tools/`, etc. |
 
 Single-file rules with community subdirectory support:
 
@@ -115,7 +115,7 @@ ls -la ~/.veilgate/rules
 | `challenge.yaml` | Challenge template, cookie, token, and verify settings. | `internal/challenge` |
 | `ml.yaml` | Online ML and miner settings. | `internal/ml` |
 | `dashboard.yaml` | Dashboard panels and charts. | `internal/telemetry/dashboard.go` |
-| `learned/` (+ `learned.yaml`) | Miner-proposed or operator-promoted learned rules. Merged from both the root file and the subdirectory. | `internal/ml`, `internal/rules` |
+| `learned/` | Community learned-rule packs, synced into the `learned_rules` table of the persist database. | `internal/learned`, `internal/persist` |
 
 ## Extending Rules (Community Pattern)
 
@@ -239,7 +239,7 @@ the corresponding directory subtree changes, the full `Load*` walk re-runs.
 | `dashboard.yaml` | yes | `LoadDashboard(rulesDir)` → `dashboardHolder.Store()` |
 | `tls_fingerprints.yaml` | yes (TLS mode only) | `LoadTLS(rulesDir)` → `tlsDB.Apply()` |
 | `payloads.yaml` / `payloads/` | **no — restart required** | `NewLibraryFromDir()` is startup-only |
-| `learned.yaml` + `learned/` subdir | yes — subdir also watched via `AddSubdir` | `LoadLearned(rulesDir)` → `mlScorer.SeedFromLearned()` |
+| `learned/` subdir | yes — watched via `AddSubdir` | `learned.Sync(store, rulesDir)` → `learned.ApplySeeds` |
 
 > **Note:** Editing any file inside a rule subdirectory (e.g. adding
 > `detector/tools/my-tool.yaml`) does **not** auto-trigger a reload unless you

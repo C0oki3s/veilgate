@@ -102,7 +102,7 @@ previous value remains active.
 | `dashboard.yaml` | yes | Updates dashboard panels and chart configuration. |
 | `tls_fingerprints.yaml` | yes, when TLS DB exists | Applies new JA3/JA4 labels with `tlsDB.Apply()`. |
 | `payloads.yaml` | no | Loaded by `payloads.NewLibraryFromDir()` at startup; restart required. |
-| `learned.yaml` | miner-managed | Read and written by the ML miner workflow. |
+| `learned/` packs | synced | Synced into the persist database; learned rules are managed with `veilgate learned`. |
 
 There is no current `rules/h2_fingerprints.yaml` loader or watcher. HTTP/2
 fingerprint entries must be applied by code until that configuration surface is

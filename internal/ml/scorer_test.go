@@ -3,6 +3,7 @@ package ml
 import (
 	"testing"
 
+	"github.com/C0oki3s/veilgate/internal/persist"
 	"github.com/C0oki3s/veilgate/internal/rules"
 )
 
@@ -139,5 +140,30 @@ func TestScorerMinConfidenceFloor(t *testing.T) {
 	if r.Fired && r.Points < int(0.5*float64(cfg.ScoreMaxPoints)) {
 		t.Fatalf("min_confidence_to_fire floor leaked weak signal: Points=%d (want 0 or ≥%d)",
 			r.Points, int(0.5*float64(cfg.ScoreMaxPoints)))
+	}
+}
+
+func TestApplySeedsCapsDedupsAndReplaces(t *testing.T) {
+	s := NewScorer(rules.NewHolder(&rules.ML{}))
+	active := []persist.SeedRule{
+		{Feature: "ua_token", Bucket: "nikto", Posterior: 0.99, Support: 131502}, // capped
+		{Feature: "ua_token", Bucket: "nikto", Posterior: 0.95, Support: 40},     // duplicate from another source
+		{Feature: "ua_token", Bucket: "<empty>"},                                 // human-knowledge rule
+		{Feature: "path_ngram", Bucket: "/x", Support: 30},                       // support without posterior: skipped
+	}
+	if n := s.ApplySeeds(active); n != 2 {
+		t.Fatalf("ApplySeeds installed %d seeds, want 2", n)
+	}
+	if n := s.ApplySeeds(active); n != 2 {
+		t.Fatalf("second ApplySeeds installed %d seeds, want 2", n)
+	}
+	if _, sup := s.Bayes().FeatureAgentProb("ua_token", "nikto"); sup != maxSeedSupport {
+		t.Fatalf("nikto seed support = %d, want cap %d (no accumulation, no duplicate)", sup, maxSeedSupport)
+	}
+	if _, sup := s.Bayes().FeatureAgentProb("ua_token", "<empty>"); sup != knownBadSupport {
+		t.Fatalf("<empty> seed support = %d, want %d", sup, knownBadSupport)
+	}
+	if s.ApplySeeds(nil) != 0 || s.Bayes().SeedEntries() != 0 {
+		t.Fatal("empty rule set must clear the seed layer")
 	}
 }

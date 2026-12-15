@@ -26,7 +26,6 @@ iso_forest:
 
 miner:
   enabled: true
-  write_path: rules/learned.yaml
 ```
 
 ## Directives
@@ -69,7 +68,7 @@ Key metrics for ML health:
 | `veilgate_ml_bayes_observed` | `veilgate.ml.bayes_observed` | Burn-in gauge — increases during initial traffic. |
 | `veilgate_ml_bayes_entries` | `veilgate.ml.bayes_entries` | Should stay well below the 100 k cap. |
 | `veilgate_ml_bayes_evictions_total` | `veilgate.ml.bayes_evictions.total` | Non-zero = cap pressure; consider raising max_entries. |
-| `veilgate_miner_candidates_total` | `veilgate.ml.miner_candidates.total` | Candidates written to `learned.yaml` per miner tick. |
+| `veilgate_miner_candidates_total` | `veilgate.ml.miner_candidates.total` | New proposals recorded in `learned_rules` per miner pass. |
 
 OTel instruments for bayes_evictions and miner_candidates were added in
 v1.1.5 via atomic bridges — they now achieve full parity with Prometheus.
@@ -150,7 +149,7 @@ Syntax:  `miner: {enabled, interval_minutes, min_support, min_posterior, auto_pr
 Default: embedded rule value  
 Context: `rules/ml.yaml`
 
-Controls candidate generation into `rules/learned.yaml`. Candidates should be
+Controls proposal generation into the `learned_rules` table. Candidates should be
 reviewed before promotion.
 
 ### Code path
@@ -162,7 +161,7 @@ reviewed before promotion.
 
 - Learned rules are suggestions, not automatic production policy.
 - Promote through code review.
-- Keep `learned.yaml` versioned.
+- Export reviewed rules with `veilgate learned export` to version them.
 
 ## `path_redaction`
 

@@ -72,7 +72,7 @@ path length) have higher anomaly scores.
 ### Miner
 
 The miner reads the `rule_candidates` table from SQLite (written by the ML
-component) and produces candidate detection rules in `rules/learned.yaml`.
+component) and produces candidate detection rules in the `learned_rules` table.
 These are suggestions for operator review, not automatically promoted policy.
 
 ## Burn-in Period
@@ -117,7 +117,6 @@ miner:
   min_support: 0.1
   min_posterior: 0.8
   auto_promote_confidence: 0.95
-  write_path: "rules/learned.yaml"
 
 path_redaction:
   enabled: true
@@ -260,7 +259,7 @@ being relied upon for enforcement.
 | `interval_minutes` | How often the miner runs. |
 | `min_support` | Minimum fraction of bot-labeled traffic showing a feature. |
 | `min_posterior` | Minimum Bayes posterior for inclusion as a candidate rule. |
-| `auto_promote_confidence` | Confidence threshold for auto-writing to `learned.yaml`. |
+| `auto_promote_confidence` | Posterior at which a miner proposal is auto-promoted to active (keep 0 on production). |
 | `write_path` | Output YAML file for proposed rules. |
 
 ### Code path
@@ -270,9 +269,9 @@ being relied upon for enforcement.
 
 ### Operational notes
 
-- Treat `learned.yaml` as a review queue, not live policy.
+- Treat proposed learned rules as a review queue, not live policy (`veilgate learned list -status proposed`).
 - Run the miner for 1–2 weeks before reviewing output.
-- Version `learned.yaml` in Git for traceability.
+- Export reviewed rules with `veilgate learned export` and version them in Git.
 
 ## `path_redaction`
 
@@ -339,7 +338,6 @@ iso_forest:
 
 miner:
   enabled: true
-  write_path: rules/learned.yaml
 ```
 
 ## Directives
@@ -449,7 +447,7 @@ Syntax:  `miner: {enabled, interval_minutes, min_support, min_posterior, auto_pr
 Default: embedded rule value  
 Context: `rules/ml.yaml`
 
-Controls candidate generation into `rules/learned.yaml`. Candidates should be
+Controls proposal generation into the `learned_rules` table. Candidates should be
 reviewed before promotion.
 
 ### Code path
@@ -461,7 +459,7 @@ reviewed before promotion.
 
 - Learned rules are suggestions, not automatic production policy.
 - Promote through code review.
-- Keep `learned.yaml` versioned.
+- Export reviewed rules with `veilgate learned export` to version them.
 
 ## `path_redaction`
 

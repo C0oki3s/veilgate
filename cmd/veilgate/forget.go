@@ -69,7 +69,6 @@ func runForget(args []string) {
 	// so the deletion event itself becomes part of the tamper-evident
 	// log even though we just deleted other rows for this client.
 	logger := audit.NewLogger(&audit.SQLBackend{DB: store})
-	logger.SetSeedHash(store.LastAuditHash())
 	who := *actor
 	if who == "" {
 		who = os.Getenv("USER")

@@ -84,7 +84,7 @@ Context: ML and miner validation
 The `mlsmoke` command is a self-contained ML smoke test. It wires production
 detector, ML, persistence, rules, and miner packages in-process, generates
 scripted agent-like and human-like fake requests, stores events in a temporary
-SQLite database, triggers one miner pass, reads `rules/learned.yaml`, and
+SQLite database, triggers one miner pass, reads the recorded `learned_rules` proposals, and
 prints pass/fail assertions.
 
 With `-curl-only`, it prints equivalent curl commands without running the

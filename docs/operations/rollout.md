@@ -302,10 +302,11 @@ mode values in `veilgate.yaml` require a restart.
 After accumulating ML observations:
 
 ```bash
-# Review miner candidates
-go run ./cmd/mlsmoke
+# Review miner proposals
+veilgate learned list -config /etc/veilgate/veilgate.yaml -status proposed
 
-# Promote to learned.yaml after review
+# Promote or reject by id after review
+veilgate learned promote <id> -config /etc/veilgate/veilgate.yaml -note "reason"
 # See: docs/how-to/promote-learned-rules.md
 ```
 

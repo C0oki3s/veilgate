@@ -14,8 +14,10 @@ A learned rule is a YAML entry that tells the Bayes classifier: *"when a request
 contains this (feature, bucket) pair, treat it as strong evidence of automated
 agent traffic."*
 
-Rules live in `<rules_dir>/learned/<feature>.yaml` (community rules) or
-`<rules_dir>/learned.yaml` (miner output). The same YAML schema covers both.
+Community rules live in `<rules_dir>/learned/**.yaml` packs, which VeilGate
+syncs into its persist database. Miner output lives only in the database
+(`veilgate learned list`); `veilgate learned export` renders it in the same
+YAML schema.
 
 Rules are **not** signatures. They are **probabilistic priors**: they shift the
 Bayes classifier's opinion, they do not hard-block traffic. A single rule
@@ -178,7 +180,7 @@ You need at minimum:
 
 | You have | What to put |
 | --- | --- |
-| Miner output from real traffic | Copy `posterior` and `support` verbatim from `learned.yaml` or the SQLite query. Do not round. |
+| Miner output from real traffic | Copy `posterior` and `support` verbatim from `veilgate learned show <id>` or `veilgate learned export`. Do not round. |
 | Controlled lab test (tool vs VeilGate test instance) | Run `go run ./cmd/mlsmoke` or capture to SQLite. Use the resulting values. |
 | Tool documentation / source code only | **Omit both fields.** VeilGate uses `posterior=0.99, support=10` internally. |
 | Intuition / guessing | **Never set posterior and support from a guess.** Omit them instead. |
@@ -208,8 +210,8 @@ python3 -c "import yaml,sys; yaml.safe_load(open(sys.argv[1]))" \
   learned/ua_token.yaml
 
 # Confirm bucket is not already covered
-grep -r 'bucket: <your-bucket>' ~/.veilgate/rules/learned/ \
-  ~/.veilgate/rules/learned.yaml
+grep -r 'bucket: <your-bucket>' ~/.veilgate/rules/learned/
+veilgate learned list -feature <feature> | grep '<your-bucket>'
 
 # Run the smoke test to confirm the new entry seeds correctly
 go run ./cmd/mlsmoke
@@ -219,8 +221,8 @@ go run ./cmd/mlsmoke
 
 - Put the entry in `learned/<feature>.yaml` in the
   [veilgate-rules](https://github.com/C0oki3s/veilgate-rules) repository.
-- Do **not** put community rules in the root `learned.yaml` — that file is
-  owned by the miner.
+- Do **not** add a root `learned.yaml` — it is a legacy file that VeilGate
+  only imports once.
 - One PR per feature file. Mix `ua_token` entries in one PR; open a separate PR
   for `ja4_prefix` entries.
 
@@ -316,7 +318,7 @@ Before merging a community rule, reviewers check:
 - [ ] No bucket is a broad string that would match legitimate browser traffic
       (e.g. `mozilla`, `chrome`, `safari` are not valid buckets).
 - [ ] YAML is valid (`python3 -c "import yaml,sys; yaml.safe_load(open(sys.argv[1]))"` passes).
-- [ ] File is placed in `learned/<feature>.yaml`, not in `learned.yaml`.
+- [ ] File is placed in a pack under `learned/`, not in a root `learned.yaml`.
 
 ---
 

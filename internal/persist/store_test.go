@@ -60,67 +60,6 @@ func TestStoreRollupAggregates(t *testing.T) {
 	}
 }
 
-func TestStoreCandidatesUpsert(t *testing.T) {
-	s := newTestStore(t)
-	if err := s.UpsertCandidate(Candidate{Feature: "ua_token", Bucket: "nikto", Posterior: 0.95, Support: 300}); err != nil {
-		t.Fatalf("upsert: %v", err)
-	}
-	if err := s.UpsertCandidate(Candidate{Feature: "ua_token", Bucket: "nikto", Posterior: 0.97, Support: 400}); err != nil {
-		t.Fatalf("re-upsert: %v", err)
-	}
-	cands, err := s.ListCandidates()
-	if err != nil {
-		t.Fatalf("list: %v", err)
-	}
-	if len(cands) != 1 {
-		t.Fatalf("want 1 candidate after re-upsert, got %d", len(cands))
-	}
-	if cands[0].Support != 400 || cands[0].Posterior < 0.96 {
-		t.Fatalf("not overwritten: %+v", cands[0])
-	}
-}
-
-func TestStoreCandidatesActivePersistence(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "events.db")
-	cfg := Config{Path: path, QueueSize: 16, FlushInterval: 20 * time.Millisecond}
-
-	// Round 1: insert a candidate, flip it active, close the store.
-	s1, err := Open(cfg)
-	if err != nil {
-		t.Fatalf("open: %v", err)
-	}
-	if err := s1.UpsertCandidate(Candidate{Feature: "ua_token", Bucket: "nikto", Posterior: 0.95, Support: 300}); err != nil {
-		t.Fatalf("upsert: %v", err)
-	}
-	if err := s1.SetCandidateActive("ua_token", "nikto", true); err != nil {
-		t.Fatalf("set active: %v", err)
-	}
-	s1.Close()
-
-	// Round 2: reopen, re-upsert with new support. Active flag must survive.
-	s2, err := Open(cfg)
-	if err != nil {
-		t.Fatalf("reopen: %v", err)
-	}
-	defer s2.Close()
-	if err := s2.UpsertCandidate(Candidate{Feature: "ua_token", Bucket: "nikto", Posterior: 0.98, Support: 500}); err != nil {
-		t.Fatalf("re-upsert: %v", err)
-	}
-	all, err := s2.ListAllCandidates()
-	if err != nil {
-		t.Fatalf("list all: %v", err)
-	}
-	if len(all) != 1 {
-		t.Fatalf("want 1 candidate, got %d", len(all))
-	}
-	if !all[0].Active {
-		t.Fatalf("active flag lost across restart + re-upsert: %+v", all[0])
-	}
-	if all[0].Support != 500 {
-		t.Fatalf("support not updated: %+v", all[0])
-	}
-}
-
 func TestStoreTrim(t *testing.T) {
 	s := newTestStore(t)
 	old := time.Now().Add(-48 * time.Hour)
