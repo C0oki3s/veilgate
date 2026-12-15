@@ -456,8 +456,10 @@ func (s *Store) SyncSource(kind, name, checksum string, rules []RuleInput) (Sync
 		seen[id] = true
 	}
 
-	// Retire rules that left the pack.
-	rows, err := tx.Query(`SELECT id, status FROM learned_rules WHERE source_id = ? AND status <> 'retired'`, sourceID)
+	// Retire rules that left the pack. Operator decisions stand: a rule an
+	// operator promoted, rejected or retired keeps that state.
+	rows, err := tx.Query(`SELECT id, status FROM learned_rules
+		WHERE source_id = ? AND status <> 'retired' AND status_set_by <> 'operator'`, sourceID)
 	if err != nil {
 		return out, err
 	}
@@ -516,12 +518,24 @@ func (s *Store) syncRule(tx *sql.Tx, sourceID int64, actor string, r RuleInput, 
 
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
+		// A pack that was renamed or moved is a new source. Carry over an
+		// operator decision made on the same rule in another pack so a
+		// rename cannot resurrect a rejected rule.
+		setBy, note := setBySync, ""
+		inhID, inhStatus, err := inheritedDecision(tx, sourceID, r)
+		if err != nil {
+			return 0, err
+		}
+		if inhID != 0 {
+			want, setBy = inhStatus, setByOperator
+			note = fmt.Sprintf("operator decision inherited from rule %d", inhID)
+		}
 		res, err := tx.Exec(`INSERT INTO learned_rules
 			(source_id, rule_key, feature, bucket, status, status_set_by, posterior, support,
 			 name, author, severity, description, impact, remediation,
 			 first_seen_at, last_seen_at, status_changed_at)
-			VALUES (?, ?, ?, ?, ?, 'sync', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			sourceID, nullable(r.RuleKey), r.Feature, r.Bucket, want, post, support,
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			sourceID, nullable(r.RuleKey), r.Feature, r.Bucket, want, setBy, post, support,
 			nullable(r.Name), nullable(r.Author), nullable(normSeverity(r.Severity)),
 			nullable(r.Description), nullable(r.Impact), nullable(r.Remediation),
 			now, now, now)
@@ -531,7 +545,7 @@ func (s *Store) syncRule(tx *sql.Tx, sourceID int64, actor string, r RuleInput, 
 		if id, err = res.LastInsertId(); err != nil {
 			return 0, err
 		}
-		if err := insertHistory(tx, id, actor, "imported", "", want, &post, &support, 0, ""); err != nil {
+		if err := insertHistory(tx, id, actor, "imported", "", want, &post, &support, 0, note); err != nil {
 			return 0, err
 		}
 		out.Inserted++
@@ -550,10 +564,10 @@ func (s *Store) syncRule(tx *sql.Tx, sourceID int64, actor string, r RuleInput, 
 			return 0, err
 		}
 		out.Updated++
-		// The pack decides unless an operator did; a retired rule that
-		// reappears follows the pack again.
-		followPack := status == RuleRetired || setBy != setByOperator
-		if followPack && status != want {
+		// The pack decides unless an operator did. A rule the sync retired
+		// (it left the pack) follows the pack again when it returns; one an
+		// operator retired or rejected stays that way.
+		if setBy != setByOperator && status != want {
 			if err := setStatus(tx, id, want, setBySync); err != nil {
 				return 0, err
 			}
@@ -564,6 +578,30 @@ func (s *Store) syncRule(tx *sql.Tx, sourceID int64, actor string, r RuleInput, 
 		}
 	}
 	return id, replaceChildren(tx, id, r)
+}
+
+// inheritedDecision finds the most recent operator decision on the same
+// rule (same rule_key when the pack sets one, otherwise the same
+// feature/bucket) in another community or operator pack.
+func inheritedDecision(tx *sql.Tx, sourceID int64, r RuleInput) (int64, string, error) {
+	q := `SELECT lr.id, lr.status FROM learned_rules lr JOIN rule_sources rs ON rs.id = lr.source_id
+		WHERE lr.source_id <> ? AND rs.kind IN ('community','operator') AND lr.status_set_by = 'operator'`
+	args := []any{sourceID}
+	if r.RuleKey != "" {
+		q += ` AND lr.rule_key = ?`
+		args = append(args, r.RuleKey)
+	} else {
+		q += ` AND lr.feature = ? AND lr.bucket = ?`
+		args = append(args, r.Feature, r.Bucket)
+	}
+	q += ` ORDER BY lr.status_changed_at DESC, lr.id DESC LIMIT 1`
+	var id int64
+	var status string
+	err := tx.QueryRow(q, args...).Scan(&id, &status)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, "", nil
+	}
+	return id, status, err
 }
 
 func normSeverity(s string) string {

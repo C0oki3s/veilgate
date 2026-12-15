@@ -48,8 +48,20 @@ design is in
 | `retired` | Removed from its pack, or retired by an operator | no |
 
 `status_set_by` records who last decided: `miner`, `sync` or `operator`. The
-miner and pack syncs never override an `operator` decision. A rule removed
-from its pack is retired and follows the pack again if it reappears.
+miner and pack syncs never override an `operator` decision:
+
+- A pack-owned rule removed from its pack is retired, and follows the pack
+  again if it reappears.
+- A rule an operator promoted, rejected or retired keeps that state when
+  the pack is edited, when the rule leaves the pack and when it comes back.
+- A renamed or moved pack is a new source. Its rules inherit the latest
+  operator decision on the same rule (same `id`, or same feature and
+  bucket) from another pack, so a rename cannot bring a rejected rule back.
+
+All writers (proxy, `veilgate learned`, `veilgate forget`) take the
+database write lock at the start of a transaction, and audit entries are
+chained from the `audit_log` head inside that transaction, so running the
+CLI against a live proxy is safe.
 
 ### Seeding
 

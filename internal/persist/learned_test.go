@@ -235,19 +235,69 @@ func TestSyncSourceLifecycle(t *testing.T) {
 		t.Fatalf("pack state must apply to undecided rule: %+v", r)
 	}
 
-	// Removing a rule from the pack retires it; adding it back follows the pack.
-	res, err = s.SyncSource(SourceCommunity, "learned/automation/empty-ua.yaml", "c3", pack[1:])
+	// Removing a sync-owned rule retires it; adding it back follows the pack.
+	res, err = s.SyncSource(SourceCommunity, "learned/automation/empty-ua.yaml", "c3", pack[:1])
 	if err != nil || res.Retired != 1 {
 		t.Fatalf("third sync: %+v %v", res, err)
 	}
-	if r := findRule(t, s, SourceCommunity, "ua_token", "<empty>"); r.Status != RuleRetired {
+	if r := findRule(t, s, SourceCommunity, "path_ngram", "/cgi-bin"); r.Status != RuleRetired || r.StatusSetBy != "sync" {
 		t.Fatalf("removed rule: %+v", r)
 	}
 	if _, err := s.SyncSource(SourceCommunity, "learned/automation/empty-ua.yaml", "c4", pack); err != nil {
 		t.Fatal(err)
 	}
-	if r := findRule(t, s, SourceCommunity, "ua_token", "<empty>"); r.Status != RuleActive || r.StatusSetBy != "sync" {
+	if r := findRule(t, s, SourceCommunity, "path_ngram", "/cgi-bin"); r.Status != RuleActive || r.StatusSetBy != "sync" {
 		t.Fatalf("re-added rule must follow the pack: %+v", r)
+	}
+
+	// An operator-rejected rule is not retired when it leaves the pack and
+	// is not reactivated when it comes back.
+	res, err = s.SyncSource(SourceCommunity, "learned/automation/empty-ua.yaml", "c5", pack[1:])
+	if err != nil || res.Retired != 0 {
+		t.Fatalf("removing operator-decided rule: %+v %v", res, err)
+	}
+	if _, err := s.SyncSource(SourceCommunity, "learned/automation/empty-ua.yaml", "c6", pack); err != nil {
+		t.Fatal(err)
+	}
+	if r := findRule(t, s, SourceCommunity, "ua_token", "<empty>"); r.Status != RuleRejected || r.StatusSetBy != "operator" {
+		t.Fatalf("operator rejection must survive remove + restore: %+v", r)
+	}
+
+	// An operator retirement survives an unrelated pack edit.
+	cgi := findRule(t, s, SourceCommunity, "path_ngram", "/cgi-bin")
+	if _, err := s.SetRuleStatus(cgi.ID, RuleRetired, "cli:test", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SyncSource(SourceCommunity, "learned/automation/empty-ua.yaml", "c7-comment-only", pack); err != nil {
+		t.Fatal(err)
+	}
+	if r := findRule(t, s, SourceCommunity, "path_ngram", "/cgi-bin"); r.Status != RuleRetired || r.StatusSetBy != "operator" {
+		t.Fatalf("operator retirement must survive a pack edit: %+v", r)
+	}
+
+	// Renaming the pack (new source) carries the operator decisions over.
+	if _, err := s.SyncSource(SourceCommunity, "learned/automation/empty-ua.yaml", "c8", nil); err != nil {
+		t.Fatal(err)
+	}
+	res, err = s.SyncSource(SourceCommunity, "learned/automation/renamed.yaml", "r1", pack)
+	if err != nil || res.Inserted != 2 {
+		t.Fatalf("renamed pack: %+v %v", res, err)
+	}
+	rs, _ := s.ListLearnedRules(RuleFilter{SourceKind: SourceCommunity})
+	for _, r := range rs {
+		if r.SourceName != "learned/automation/renamed.yaml" {
+			continue
+		}
+		want := map[string]string{"ua_token": RuleRejected, "path_ngram": RuleRetired}[r.Feature]
+		if r.Status != want || r.StatusSetBy != "operator" {
+			t.Fatalf("renamed %s=%s: %s/%s, want %s/operator", r.Feature, r.Bucket, r.Status, r.StatusSetBy, want)
+		}
+	}
+	seeds, _ := s.ActiveSeeds()
+	for _, sd := range seeds {
+		if sd.Feature == "ua_token" || sd.Feature == "path_ngram" {
+			t.Fatalf("rejected/retired rule seeded after rename: %+v", sd)
+		}
 	}
 
 	if _, err := s.SyncSource(SourceMiner, "miner", "x", nil); err == nil {

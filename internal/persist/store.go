@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/url"
@@ -122,6 +123,11 @@ func Open(cfg Config) (*Store, error) {
 	// foreign_keys is per-connection in SQLite; set it in the DSN so
 	// every pooled connection enforces the learned_rules relationships.
 	pragmas.Add("_pragma", "foreign_keys=ON")
+	// BEGIN IMMEDIATE: a transaction takes the write lock before its first
+	// read. With a deferred BEGIN, a read-then-write transaction that loses
+	// a race with another process (the CLI against a running proxy) fails
+	// with SQLITE_BUSY_SNAPSHOT, which busy_timeout cannot wait out.
+	pragmas.Add("_txlock", "immediate")
 	dsn := "file:" + cfg.Path + "?" + pragmas.Encode()
 
 	db, err := sql.Open("sqlite", dsn)
@@ -903,6 +909,65 @@ func (s *Store) AppendAudit(ts time.Time, actor, action, target, outcome, detail
 		actor, action, target, outcome, detail, meta, prevHash, hash,
 	)
 	return err
+}
+
+// AppendAuditChained extends the audit_log hash chain atomically: the
+// head is read and the new row inserted inside one immediate transaction,
+// so concurrent writers in other processes cannot fork the chain.
+func (s *Store) AppendAuditChained(ts time.Time, actor, action, target, outcome, detail, meta string,
+	hash func(prevHash string) string) error {
+	if s == nil || s.db == nil {
+		return nil
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	var prev string
+	if err := tx.QueryRow(`SELECT hash FROM audit_log ORDER BY id DESC LIMIT 1`).Scan(&prev); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if _, err := tx.Exec(`INSERT INTO audit_log
+		(ts, actor, action, target, outcome, detail, meta_json, prev_hash, hash)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		ts.UTC().Format(time.RFC3339Nano), actor, action, target, outcome, detail, meta, prev, hash(prev)); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// AuditEntries returns audit_log rows in insertion order (for chain
+// verification and tests). limit <= 0 returns all rows.
+func (s *Store) AuditEntries(limit int) ([]AuditRow, error) {
+	q := `SELECT ts, actor, action, COALESCE(target,''), outcome, COALESCE(detail,''), COALESCE(meta_json,''), prev_hash, hash
+		FROM audit_log ORDER BY id`
+	if limit > 0 {
+		q += fmt.Sprintf(" LIMIT %d", limit)
+	}
+	rows, err := s.db.Query(q)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []AuditRow
+	for rows.Next() {
+		var r AuditRow
+		var ts string
+		if err := rows.Scan(&ts, &r.Actor, &r.Action, &r.Target, &r.Outcome, &r.Detail, &r.Meta, &r.PrevHash, &r.Hash); err != nil {
+			return nil, err
+		}
+		r.Time, _ = time.Parse(time.RFC3339Nano, ts)
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// AuditRow is one audit_log row; Meta is the raw JSON object.
+type AuditRow struct {
+	Time                                         time.Time
+	Actor, Action, Target, Outcome, Detail, Meta string
+	PrevHash, Hash                               string
 }
 
 // LastAuditHash returns the most recent audit_log entry's hash so the

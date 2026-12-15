@@ -474,12 +474,12 @@ func main() {
 			seedHash = last
 			defer fileW.Close()
 		}
+		// The SQL backend extends audit_log's chain from the table's own
+		// head inside one transaction (other processes append too), so the
+		// logger's head only seeds the file chain.
 		var sqlW audit.Writer
 		if store != nil {
 			sqlW = &audit.SQLBackend{DB: store}
-			if h := store.LastAuditHash(); h != "" {
-				seedHash = h
-			}
 		}
 		auditLog = audit.NewLogger(fileW, sqlW)
 		auditLog.SetSeedHash(seedHash)

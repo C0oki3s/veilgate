@@ -223,8 +223,8 @@ func runLearned(args []string, stdout, stderr io.Writer) int {
 }
 
 func auditLearned(store *persist.Store, who, cmd string, id int64, outcome, note string, opErr error) {
+	// SQLBackend chains from the table head atomically; no seed needed.
 	logger := audit.NewLogger(&audit.SQLBackend{DB: store})
-	logger.SetSeedHash(store.LastAuditHash())
 	detail := note
 	if opErr != nil {
 		detail = opErr.Error()
