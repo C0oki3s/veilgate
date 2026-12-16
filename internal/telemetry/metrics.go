@@ -191,6 +191,21 @@ var (
 		Help: "Total weak-labelled examples sent to the online Bayes classifier.",
 	})
 
+	// ShadowVerdicts — shadow engine outcomes: would_block, pass,
+	// skipped (queue full or not evaluable) or error. Never affects routing.
+	ShadowVerdicts = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "veilgate_shadow_verdicts_total",
+		Help: "Shadow engine verdicts by engine and outcome (would_block, pass, skipped, error).",
+	}, []string{"engine", "outcome"})
+
+	// ShadowDuration — time a shadow engine spent evaluating one request,
+	// on its worker (not added to request latency).
+	ShadowDuration = promauto.NewHistogramVec(prometheus.HistogramOpts{
+		Name:    "veilgate_shadow_eval_seconds",
+		Help:    "Shadow engine evaluation time per request in seconds (off the request path).",
+		Buckets: []float64{0.0005, 0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25},
+	}, []string{"engine"})
+
 	// RequestDuration — end-to-end proxy latency split by routing decision.
 	RequestDuration = promauto.NewHistogramVec(prometheus.HistogramOpts{
 		Name:    "veilgate_request_duration_seconds",

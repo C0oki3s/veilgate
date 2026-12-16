@@ -38,6 +38,7 @@ import (
 	"github.com/C0oki3s/veilgate/internal/proxy"
 	"github.com/C0oki3s/veilgate/internal/recommender"
 	"github.com/C0oki3s/veilgate/internal/rules"
+	"github.com/C0oki3s/veilgate/internal/shadow"
 	"github.com/C0oki3s/veilgate/internal/tarpit"
 	"github.com/C0oki3s/veilgate/internal/telemetry"
 	"github.com/C0oki3s/veilgate/internal/tlsfp"
@@ -276,6 +277,8 @@ func main() {
 			os.Exit(runFeeds(os.Args[2:], os.Stdout, os.Stderr))
 		case "labels":
 			os.Exit(runLabels(os.Args[2:], os.Stdout, os.Stderr))
+		case "shadow":
+			os.Exit(runShadow(os.Args[2:], os.Stdout, os.Stderr))
 		case "update-rules":
 			runUpdateRules(os.Args[2:])
 			return
@@ -837,6 +840,7 @@ func main() {
 	dash := telemetry.NewDashboard(dashboardHolder)
 
 	var policyRefresh func(reason string)
+	var shadowPool *shadow.Pool
 	srv, err := proxy.NewServer(cfg, scorer, tp, ch, dash, log)
 	if err != nil {
 		log.Fatal().Err(err).Msg("build server")
@@ -862,6 +866,23 @@ func main() {
 		}
 		refreshPolicy("startup")
 		policyRefresh = refreshPolicy
+	}
+	if cfg.Shadow.CRS.Enabled {
+		if store == nil {
+			log.Warn().Msg("shadow.crs.enabled needs persist.enabled; CRS shadow evaluation is off")
+		} else {
+			c := cfg.Shadow.CRS
+			st := time.Now()
+			crs, err := shadow.NewCRS(shadow.CRSOptions{ParanoiaLevel: c.ParanoiaLevel,
+				AnomalyThreshold: c.AnomalyThreshold, BodyLimitBytes: c.BodyLimitBytes})
+			if err != nil {
+				log.Fatal().Err(err).Msg("shadow.crs")
+			}
+			shadowPool = shadow.NewPool(crs, c.Workers, c.QueueSize)
+			srv.SetShadow(shadowPool, c.BodyLimitBytes)
+			log.Info().Str("engine", crs.Version()).Int("workers", c.Workers).Int("queue", c.QueueSize).
+				Dur("compile", time.Since(st)).Msg("CRS shadow evaluation enabled (no effect on routing)")
+		}
 	}
 
 	// Build the alternate-authenticator chain. Disabled verifiers
@@ -1151,6 +1172,12 @@ func main() {
 	_ = mainSrv.Shutdown(shutCtx)
 	if !cfg.Metrics.Disabled {
 		_ = metricsSrv.Shutdown(shutCtx)
+	}
+
+	// Finish queued shadow evaluations; their workers record events, so
+	// this must happen before the store closes.
+	if shadowPool != nil {
+		shadowPool.Close()
 	}
 
 	// Close the store after servers have drained. Any events queued by the

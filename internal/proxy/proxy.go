@@ -27,6 +27,7 @@ import (
 	"github.com/C0oki3s/veilgate/internal/ml"
 	"github.com/C0oki3s/veilgate/internal/persist"
 	"github.com/C0oki3s/veilgate/internal/rules"
+	"github.com/C0oki3s/veilgate/internal/shadow"
 	"github.com/C0oki3s/veilgate/internal/telemetry"
 	"github.com/C0oki3s/veilgate/internal/verifier"
 )
@@ -101,6 +102,8 @@ type Server struct {
 	persist          *persist.Store
 	mlExtractor      *ml.Extractor
 	policy           atomic.Pointer[persist.Policy]
+	shadow           *shadow.Pool
+	shadowBodyLimit  int
 	trustedProxies   []*net.IPNet
 	log              zerolog.Logger
 }
@@ -154,6 +157,35 @@ func (s *Server) SetPersist(p *persist.Store, e *ml.Extractor) {
 // SetPolicy sets the policy recorded on events from now on. Call it at
 // startup and after every rules reload.
 func (s *Server) SetPolicy(p *persist.Policy) { s.policy.Store(p) }
+
+// SetShadow enables a shadow engine. Requests on the main HTTP path are
+// evaluated on the pool's workers after the response is written, and
+// the verdict is stored with the event; routing is never affected.
+// Requires SetPersist.
+func (s *Server) SetShadow(p *shadow.Pool, bodyLimit int) {
+	s.shadow = p
+	s.shadowBodyLimit = bodyLimit
+}
+
+func toPersistVerdict(v shadow.Verdict) persist.ShadowVerdict {
+	return persist.ShadowVerdict{
+		Engine: v.Engine, EngineVersion: v.EngineVersion, Status: v.Status,
+		WouldPoints: v.WouldPoints, WouldBlock: v.WouldBlock, RuleIDs: v.RuleIDs,
+		BodyBytes: v.BodyBytes, BodyTruncated: v.BodyTruncated, Duration: v.Duration, Error: v.Error,
+	}
+}
+
+func observeShadow(v shadow.Verdict) {
+	outcome := v.Status
+	if v.Status == shadow.StatusEvaluated {
+		outcome = "pass"
+		if v.WouldBlock {
+			outcome = "would_block"
+		}
+		telemetry.ShadowDuration.WithLabelValues(v.Engine).Observe(v.Duration.Seconds())
+	}
+	telemetry.ShadowVerdicts.WithLabelValues(v.Engine, outcome).Inc()
+}
 
 // Policy returns the policy currently recorded on events, or nil.
 func (s *Server) Policy() *persist.Policy { return s.policy.Load() }
@@ -608,6 +640,8 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	// The event is recorded once the response has been written, so it
 	// carries the status code; its timestamp is still decision time.
 	var pev *persist.Event
+	var snap *shadow.Request // set when a shadow engine will see this request
+	var tap *shadow.BodyTap
 	setStatus := func(code int) {
 		if pev != nil {
 			pev.StatusCode = code
@@ -639,7 +673,29 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 			MLPoints:     mlPoints,
 			Policy:       s.policy.Load(),
 		}
-		defer func() { s.persist.Record(*pev) }()
+		defer func() {
+			if snap == nil {
+				s.persist.Record(*pev)
+				return
+			}
+			// Shadow evaluation happens on a worker; the worker records
+			// the event with its verdict. A full queue records the event
+			// at once with a skipped verdict.
+			snap.Body, snap.BodyTruncated = tap.Bytes()
+			ev := *pev
+			pool := s.shadow
+			if pool.Submit(snap, func(v shadow.Verdict) {
+				observeShadow(v)
+				ev.Shadow = []persist.ShadowVerdict{toPersistVerdict(v)}
+				s.persist.Record(ev)
+			}) {
+				return
+			}
+			v := shadow.Skipped(pool.Engine(), "queue full")
+			observeShadow(v)
+			ev.Shadow = []persist.ShadowVerdict{toPersistVerdict(v)}
+			s.persist.Record(ev)
+		}()
 	}
 
 	// WebSocket upgrades and gRPC streams need protocol-specific handling.
@@ -680,6 +736,10 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	proxyHandler := s.realProxy
 	if hasUploadPolicy && uploadPolicyIndex >= 0 && uploadPolicyIndex < len(s.uploadProxies) && s.uploadProxies[uploadPolicyIndex] != nil {
 		proxyHandler = s.uploadProxies[uploadPolicyIndex]
+	}
+	if s.shadow != nil && pev != nil {
+		snap = shadow.Snapshot(r, clientID)
+		tap = shadow.NewBodyTap(r, s.shadowBodyLimit)
 	}
 	rec := &statusRecorder{ResponseWriter: w}
 	switch decision {

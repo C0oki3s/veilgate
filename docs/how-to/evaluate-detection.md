@@ -17,6 +17,7 @@ and under which policy, and events can be labelled with ground truth.
 5. [Step 3 — correct labels by hand](#step-3--correct-labels-by-hand)
 6. [Step 4 — export the dataset](#step-4--export-the-dataset)
 7. [Comparing policies](#comparing-policies)
+8. [Comparing with a shadow engine](#comparing-with-a-shadow-engine)
 
 ## What is recorded
 
@@ -187,3 +188,38 @@ GROUP BY 1, 2 ORDER BY 1, 2;
 
 To compare builds run on separate instances (a lab's "base" and "fix"
 builds, for example), run `labels report -db` against each database.
+
+## Comparing with a shadow engine
+
+With [`shadow.crs.enabled`](../config/shadow.md), every event also has a
+verdict from the OWASP Core Rule Set that never affected routing.
+
+```bash
+veilgate shadow report
+```
+
+```
+engine crs (crs/v4.25.0 coraza/v3.8.1 pl1 t5)
+  events 20108: evaluated 20108, skipped 0, errors 0, no verdict 0
+  would block 14011; body partial or unread 440; eval p50 1.916ms p99 7.981ms
+               LABELLED  ENGINE WOULD BLOCK  VEILGATE DIVERTED  ENGINE RATE  VEILGATE RATE
+    malicious     14548                8774              14529        60.3%          99.9%
+       benign      5559                5237                 42        94.2%           0.8%
+  benign endpoints (method+path) the engine would block: 6 of 55
+  malicious requests the engine would block but VeilGate passed: 10
+  rules matched on benign events (false-positive sources): 920420×5234  920280×2  922130×1  942100×1
+```
+
+- The rates use only `evaluated` verdicts on labelled events
+  (`event_truth`).
+- "Benign endpoints" counts distinct method + path pairs, so one chatty
+  endpoint cannot hide that the problem is a single route.
+- "Would block but VeilGate passed" is what the engine would add if it
+  were allowed to divert: the number to weigh against its false positives.
+- The rule list tells you which CRS rules to exclude or tune for your
+  application before any engine points are considered.
+
+The example above is from the lab storefront (a Next.js shop). Rule
+920420 ("request content type is not allowed by policy") fires on every
+Next.js Server Action, which posts `text/plain`, so CRS at its defaults
+would block that application's add-to-cart and checkout calls.

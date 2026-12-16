@@ -7,6 +7,26 @@ Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
+## [Unreleased] — v1.3.1
+
+OWASP Core Rule Set as a shadow engine. Phase 4 of
+[the learned-rules and ML roadmap](docs/design/learned-rules-and-ml-roadmap.md).
+
+### Added
+
+- **`shadow.crs`.** The OWASP CRS 4 request rules run in Coraza
+  (detection-only, embedded, Apache-2.0) on a copy of each request after
+  the response, on worker goroutines. Verdicts never add points or change
+  routing. Off by default; needs persist. See
+  [shadow.md](docs/config/shadow.md).
+- **Shadow verdicts in SQLite (schema v8).** `shadow_verdicts` (one per
+  event and engine, cascading from `events`) and `shadow_verdict_rules`.
+- **`veilgate shadow report | check`.** Compares engine verdicts with
+  VeilGate's decisions on labelled events (recall, false-positive rate per
+  request and per endpoint, rules matched on benign traffic, requests only
+  the engine would catch); `check` evaluates one request offline.
+- Metrics `veilgate_shadow_verdicts_total` and `veilgate_shadow_eval_seconds`.
+
 ## [Unreleased] — v1.3.0
 
 Evaluation dataset. Phase 3 of

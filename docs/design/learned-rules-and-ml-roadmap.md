@@ -1,7 +1,7 @@
 # Learned rules in SQLite and the ML roadmap
 
-Status: Phases 1–3 implemented (`feat/learned-rules-db`, `feat/public-feeds`,
-`feat/eval-dataset`); Phases 4–6 planned.
+Status: Phases 1–4 implemented (`feat/learned-rules-db`, `feat/public-feeds`,
+`feat/eval-dataset`, `feat/crs-shadow`); Phases 5–6 planned.
 Base: `origin/main` at v1.1.9.
 
 ## Why
@@ -220,7 +220,34 @@ Original plan:
 * Acceptance: a labelled export from the range reproduces the benchmark
   tables (tool × build) from SQL alone.
 
-### Phase 4 — v1.3.1: OWASP CRS as a shadow signal family
+### Phase 4 — v1.3.1: OWASP CRS as a shadow signal family (implemented)
+
+Shipped as described in [shadow.md](../config/shadow.md). Differences from
+the plan below:
+
+* Evaluation runs on worker goroutines after the response, so it adds no
+  request latency; a full queue records a `skipped` verdict.
+* Bodies are inspected only as far as the upstream (or challenge/tarpit
+  handler) read them, up to `body_limit_bytes`; VeilGate never reads a
+  body for the shadow engine.
+* `shadow_verdicts` also stores `engine_version`, `status`, `body_bytes`,
+  `body_truncated` and `duration_us`; rule ids go in a child table,
+  `shadow_verdict_rules`, instead of a list column.
+* Measurement (CRS 4.25.0, PL1, threshold 5, lab storefront and Medusa
+  API, labelled with `veilgate labels import-lab`):
+
+  | | Benign requests CRS would block | Benign endpoints | Malicious requests CRS would block | VeilGate on the same malicious |
+  |---|---|---|---|---|
+  | Next.js storefront | 5237 / 5559 (94.2%) | 6 / 55 | 8774 / 14548 (60.3%) | 99.9% |
+  | Medusa JSON API | 1 / 39 (2.6%) | 1 / 19 | 243 / 245 (99.2%) | 100% |
+
+  Nearly all storefront false positives are rule 920420 on Next.js
+  Server Actions (`text/plain` bodies); one more is a password
+  containing `or 1=1` (942100). CRS would have caught 10 malicious
+  requests VeilGate passed. No points are assigned to CRS: at its
+  defaults it is unusable on this storefront without exclusions.
+
+Original plan:
 
 * Coraza (Go) with CRS at paranoia level 1 evaluates request line, headers
   and bounded bodies.

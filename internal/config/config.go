@@ -31,6 +31,35 @@ type Config struct {
 	// non-browser-token paths.
 	Verifiers  VerifiersConfig  `yaml:"verifiers"`
 	Telemetry  TelemetryConfig  `yaml:"telemetry"`
+	// Shadow engines evaluate requests off the hot path and record what
+	// they would have done. They never change routing.
+	Shadow ShadowConfig `yaml:"shadow"`
+}
+
+// ShadowConfig holds the shadow evaluation engines.
+type ShadowConfig struct {
+	CRS CRSShadowConfig `yaml:"crs"`
+}
+
+// CRSShadowConfig runs the OWASP Core Rule Set (via Coraza) in
+// detection-only mode on a copy of each request. Verdicts are stored
+// in shadow_verdicts next to the event; they add no points.
+type CRSShadowConfig struct {
+	Enabled bool `yaml:"enabled"`
+	// ParanoiaLevel is CRS blocking_paranoia_level, 1-4. Default 1.
+	ParanoiaLevel int `yaml:"paranoia_level"`
+	// AnomalyThreshold is the inbound anomaly score at which CRS would
+	// block. Default 5 (CRS default).
+	AnomalyThreshold int `yaml:"anomaly_threshold"`
+	// BodyLimitBytes caps how much of each request body is inspected.
+	// Only bytes the upstream (or challenge/tarpit handler) actually
+	// read are seen. Default 65536, maximum 1048576.
+	BodyLimitBytes int `yaml:"body_limit_bytes"`
+	// Workers evaluating requests in parallel. Default 2.
+	Workers int `yaml:"workers"`
+	// QueueSize bounds pending evaluations; when full, requests are
+	// recorded as skipped instead of waiting. Default 1024.
+	QueueSize int `yaml:"queue_size"`
 }
 
 // VerifiersConfig collects all the alternate authenticators. Each
@@ -299,6 +328,21 @@ func Load(path string) (*Config, error) {
 }
 
 func (c *Config) applyDefaults() {
+	if c.Shadow.CRS.ParanoiaLevel == 0 {
+		c.Shadow.CRS.ParanoiaLevel = 1
+	}
+	if c.Shadow.CRS.AnomalyThreshold == 0 {
+		c.Shadow.CRS.AnomalyThreshold = 5
+	}
+	if c.Shadow.CRS.BodyLimitBytes == 0 {
+		c.Shadow.CRS.BodyLimitBytes = 64 << 10
+	}
+	if c.Shadow.CRS.Workers == 0 {
+		c.Shadow.CRS.Workers = 2
+	}
+	if c.Shadow.CRS.QueueSize == 0 {
+		c.Shadow.CRS.QueueSize = 1024
+	}
 	if c.Listen == "" {
 		c.Listen = ":8080"
 	}

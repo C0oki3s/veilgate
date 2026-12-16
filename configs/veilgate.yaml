@@ -36,6 +36,16 @@ persist:
   dump_path: "./data/dumps"
   cache_size_kb: 65536  # 64 MB SQLite page cache
 
+# Shadow engines record what they would have done without affecting
+# routing (needs persist). The OWASP Core Rule Set runs on worker
+# goroutines after each response; compare it with VeilGate's decisions
+# using `veilgate shadow report`. See docs/config/shadow.md.
+shadow:
+  crs:
+    enabled: false
+    paranoia_level: 1
+    anomaly_threshold: 5
+
 # TLS: enable to get JA3/JA4 TLS fingerprinting as an additional signal.
 # When enabled, VeilGate terminates TLS itself so it can see the ClientHello.
 # Generate a self-signed cert for testing with:
