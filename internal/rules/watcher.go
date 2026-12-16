@@ -40,6 +40,9 @@ type Watcher struct {
 	// including when they are created or recreated after startup.
 	named map[string]string
 
+	// afterReload, when set, runs after every successful handler.
+	afterReload func(name string)
+
 	pendingMu sync.Mutex
 	pending   map[string]*time.Timer
 	seq       map[string]uint64
@@ -215,6 +218,10 @@ func (w *Watcher) Run(ctx context.Context, onError func(filename string, err err
 	}
 }
 
+// OnReload sets a hook that runs after every successful reload, with
+// the handler name. Set it before Run.
+func (w *Watcher) OnReload(fn func(name string)) { w.afterReload = fn }
+
 func (w *Watcher) schedule(name string, onError func(string, error)) {
 	w.pendingMu.Lock()
 	w.seq[name]++
@@ -239,6 +246,9 @@ func (w *Watcher) schedule(name string, onError func(string, error)) {
 			return
 		}
 		w.stats.ReloadOK.Add(1)
+		if w.afterReload != nil {
+			w.afterReload(name)
+		}
 	})
 	w.pendingMu.Unlock()
 }

@@ -33,6 +33,15 @@ type Event struct {
 	Signals      []string
 	Decision     string
 	FeaturesJSON string // already-encoded feature vector from ml.Extract
+
+	// Decision-time fields (schema v7). They are written only when
+	// RequestID is set; events from older callers keep NULL in all of
+	// them, which is how "not recorded" is told apart from zero.
+	RequestID  string
+	StatusCode int // 0 = no response status (connection hijacked or aborted)
+	RuleScore  int // score from non-ML signals, capped at 100
+	MLPoints   int // points from ML signals
+	Policy     *Policy
 }
 
 // RollupDelta is one (feature, bucket, label) increment applied by the
@@ -62,6 +71,10 @@ type Store struct {
 	// lastDropLog gates the "queue full, dropping" warning to at most once per
 	// minute so a sustained back-pressure episode doesn't flood the log.
 	lastDropLog atomic.Int64 // unix seconds of last logged drop
+
+	// knownPolicies caches policy versions already in policy_versions.
+	// Owned by the flusher goroutine (drain).
+	knownPolicies map[string]bool
 }
 
 // Config drives Open. All fields have sane zero-value defaults.
@@ -152,6 +165,14 @@ func Open(cfg Config) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("persist: feeds ddl: %w", err)
 	}
+	if _, err := db.Exec(evalDDL); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("persist: eval ddl: %w", err)
+	}
+	if err := migrateEventColumns(db); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("persist: migrate events: %w", err)
+	}
 	if err := migrateLegacyCandidates(db); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("persist: migrate rule_candidates: %w", err)
@@ -167,6 +188,7 @@ func Open(cfg Config) (*Store, error) {
 		rollupQueue:   make(chan RollupDelta, cfg.QueueSize),
 		flushInterval: cfg.FlushInterval,
 		stop:          make(chan struct{}),
+		knownPolicies: map[string]bool{},
 	}
 	s.wg.Add(1)
 	go s.flusher()
@@ -187,6 +209,15 @@ func recordSchemaVersion(db *sql.DB) error {
 		schemaVersion, time.Now().UTC().Format(time.RFC3339),
 	)
 	return err
+}
+
+// forgetPolicies undoes knownPolicies entries added by a batch whose
+// transaction did not commit. Only the flusher goroutine touches
+// knownPolicies.
+func (s *Store) forgetPolicies(versions []string) {
+	for _, v := range versions {
+		delete(s.knownPolicies, v)
+	}
 }
 
 // Record enqueues an event. Drops (with a counter bump) when the queue
@@ -279,21 +310,50 @@ commit:
 	if err != nil {
 		return
 	}
+	var newPolicies []string
 	if len(evs) > 0 {
+		// Register any policy not yet known to this store before the
+		// events that reference it. A policy that cannot be stored is
+		// dropped from its events rather than losing the events.
+		badPolicy := map[string]bool{}
+		for _, e := range evs {
+			if e.Policy == nil || e.Policy.Version == "" || s.knownPolicies[e.Policy.Version] || badPolicy[e.Policy.Version] {
+				continue
+			}
+			if err := ensurePolicy(tx, e.Policy); err != nil {
+				badPolicy[e.Policy.Version] = true
+				continue
+			}
+			newPolicies = append(newPolicies, e.Policy.Version)
+			s.knownPolicies[e.Policy.Version] = true
+		}
 		stmt, err := tx.Prepare(`INSERT INTO events
 			(ts, client_id, method, path, user_agent, header_bitmap, ja3, ja4,
-			 score, signals_json, decision, features_json)
-			VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`)
+			 score, signals_json, decision, features_json,
+			 request_id, status_code, rule_score, ml_points, policy_version)
+			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
 		if err != nil {
+			s.forgetPolicies(newPolicies)
 			tx.Rollback()
 			return
 		}
 		for _, e := range evs {
 			sigJSON, _ := json.Marshal(e.Signals)
+			var reqID, status, rule, ml, policy any
+			if e.RequestID != "" {
+				reqID, rule, ml = e.RequestID, e.RuleScore, e.MLPoints
+				if e.StatusCode >= 100 && e.StatusCode <= 599 {
+					status = e.StatusCode
+				}
+				if e.Policy != nil && e.Policy.Version != "" && !badPolicy[e.Policy.Version] {
+					policy = e.Policy.Version
+				}
+			}
 			if _, err := stmt.Exec(
 				e.Time.UTC().Format(time.RFC3339Nano),
 				e.ClientID, e.Method, e.Path, e.UserAgent, e.HeaderBitmap,
 				e.JA3, e.JA4, e.Score, string(sigJSON), e.Decision, e.FeaturesJSON,
+				reqID, status, rule, ml, policy,
 			); err != nil {
 				// keep draining — one bad row shouldn't abort the batch.
 				continue
@@ -315,7 +375,9 @@ commit:
 			)
 		}
 	}
-	_ = tx.Commit()
+	if err := tx.Commit(); err != nil {
+		s.forgetPolicies(newPolicies)
+	}
 
 	// Hard row cap: if the events table has grown past the ceiling, trim the
 	// oldest 10 % immediately rather than waiting for the next maintenance

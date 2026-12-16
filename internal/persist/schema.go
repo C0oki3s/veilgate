@@ -212,7 +212,79 @@ CREATE TABLE IF NOT EXISTS public_feed_snapshots (
 CREATE INDEX IF NOT EXISTS idx_feed_snapshots_feed ON public_feed_snapshots(feed_id, last_loaded_at);
 `
 
+// evalDDL (v7) turns the event log into an evaluation dataset. Each
+// event records the policy it was decided under (policy_versions), and
+// labels attach to events through label_batches, so one import (a lab
+// run, an operator session, a derivation pass) can be listed, audited
+// and removed as a unit. Deleting an event deletes its labels; deleting
+// a batch deletes the labels it created.
+//
+// The new events columns are added by migrateEventColumns because
+// SQLite has no ADD COLUMN IF NOT EXISTS; the policy_version foreign key
+// is declared there.
+const evalDDL = `
+CREATE TABLE IF NOT EXISTS policy_versions (
+	version            TEXT    PRIMARY KEY CHECK (length(version) > 0),
+	veilgate_version   TEXT    NOT NULL,
+	mode               TEXT    NOT NULL,
+	challenge_threshold INTEGER NOT NULL,
+	tarpit_threshold   INTEGER NOT NULL,
+	rules_sha256       TEXT    NOT NULL CHECK (length(rules_sha256) = 64),
+	rules_files        INTEGER NOT NULL CHECK (rules_files >= 0),
+	first_seen_at      TEXT    NOT NULL
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS label_batches (
+	id          INTEGER PRIMARY KEY,
+	provenance  TEXT    NOT NULL CHECK (provenance IN ('lab','operator','verified_bot','weak_rule')),
+	name        TEXT    NOT NULL CHECK (length(name) > 0),
+	created_by  TEXT    NOT NULL CHECK (length(created_by) > 0),
+	created_at  TEXT    NOT NULL,
+	source_sha256 TEXT  CHECK (source_sha256 IS NULL OR length(source_sha256) = 64),
+	note        TEXT,
+	UNIQUE (provenance, name)
+);
+
+CREATE TABLE IF NOT EXISTS event_labels (
+	id          INTEGER PRIMARY KEY,
+	event_id    INTEGER NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+	batch_id    INTEGER NOT NULL REFERENCES label_batches(id) ON DELETE CASCADE,
+	label       TEXT    NOT NULL CHECK (label IN ('malicious','benign')),
+	actor       TEXT    NOT NULL CHECK (length(actor) > 0),
+	confidence  REAL    NOT NULL CHECK (confidence > 0 AND confidence <= 1),
+	UNIQUE (event_id, batch_id)
+);
+CREATE INDEX IF NOT EXISTS idx_event_labels_batch ON event_labels(batch_id);
+
+-- One label per event for evaluation: operator beats lab beats
+-- verified_bot, and a later batch beats an earlier one of the same
+-- provenance. weak_rule labels are derived from the rule score, so they
+-- would grade the rules against themselves; they are kept for training
+-- (Phase 5) but never appear here.
+CREATE VIEW IF NOT EXISTS event_truth AS
+SELECT event_id, label, actor, confidence, provenance, batch_id FROM (
+	SELECT l.event_id, l.label, l.actor, l.confidence, b.provenance, l.batch_id,
+	       ROW_NUMBER() OVER (
+	           PARTITION BY l.event_id
+	           ORDER BY CASE b.provenance WHEN 'operator' THEN 0 WHEN 'lab' THEN 1 ELSE 2 END,
+	                    l.batch_id DESC) AS rn
+	FROM event_labels l JOIN label_batches b ON b.id = l.batch_id
+	WHERE b.provenance <> 'weak_rule'
+) WHERE rn = 1;
+`
+
+// eventColumns are the v7 decision-time columns on events. Rows written
+// before v7 keep NULL in all of them.
+var eventColumns = []struct{ name, decl string }{
+	{"request_id", "TEXT"},
+	{"status_code", "INTEGER CHECK (status_code IS NULL OR status_code BETWEEN 100 AND 599)"},
+	{"rule_score", "INTEGER CHECK (rule_score IS NULL OR rule_score BETWEEN 0 AND 100)"},
+	{"ml_points", "INTEGER CHECK (ml_points IS NULL OR ml_points >= 0)"},
+	{"policy_version", "TEXT REFERENCES policy_versions(version) ON DELETE RESTRICT"},
+}
+
 // schemaVersion 5 adds the learned rule tables and retires
 // rule_candidates (migrated by migrateLegacyCandidates); 6 adds the
-// public feed provenance tables.
-const schemaVersion = 6
+// public feed provenance tables; 7 adds the evaluation dataset tables
+// and the decision-time event columns.
+const schemaVersion = 7

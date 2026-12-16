@@ -89,6 +89,12 @@ What gets deleted, in one transaction:
 | --- | --- |
 | `events` | every request from this client |
 | `tarpit_canaries` | every canary token served to this client |
+| `event_labels` | every label on those events (foreign-key cascade) |
+
+Label batch names and notes are free text written by operators; check
+`veilgate labels batches` for any that name the client. Files written by
+`veilgate labels export` are outside the database and must be handled
+separately.
 
 ## Step 4 — flush in-memory state
 

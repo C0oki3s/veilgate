@@ -2,6 +2,7 @@ package rules
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"sync/atomic"
@@ -110,4 +111,43 @@ func TestWatchSubdirCreatedAfterStart(t *testing.T) {
 	n = calls.Load()
 	os.WriteFile(filepath.Join(sub, "pack.yaml"), []byte("x: 1\n"), 0o644)
 	waitFor("edit file in recreated dir", n+1)
+}
+
+func TestOnReloadRunsAfterSuccessOnly(t *testing.T) {
+	dir := t.TempDir()
+	w, err := NewWatcher(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.debounce = 20 * time.Millisecond
+	var ok, hooks atomic.Int64
+	w.Register("good.yaml", func() error { ok.Add(1); return nil })
+	w.Register("bad.yaml", func() error { return errors.New("broken") })
+	var last atomic.Value
+	w.OnReload(func(name string) { hooks.Add(1); last.Store(name) })
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go w.Run(ctx, nil)
+	time.Sleep(50 * time.Millisecond)
+
+	if err := os.WriteFile(filepath.Join(dir, "bad.yaml"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(150 * time.Millisecond)
+	if hooks.Load() != 0 {
+		t.Fatal("hook ran after a failed reload")
+	}
+	if err := os.WriteFile(filepath.Join(dir, "good.yaml"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for hooks.Load() == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("hook did not run after a successful reload")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if last.Load() != "good.yaml" || ok.Load() == 0 {
+		t.Fatalf("hook name %v, reloads %d", last.Load(), ok.Load())
+	}
 }

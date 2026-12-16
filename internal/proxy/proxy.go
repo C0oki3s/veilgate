@@ -2,7 +2,9 @@ package proxy
 
 import (
 	"bufio"
+	"crypto/rand"
 	"crypto/tls"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -11,6 +13,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/rs/zerolog"
@@ -97,6 +100,7 @@ type Server struct {
 	capture          *telemetry.Capture
 	persist          *persist.Store
 	mlExtractor      *ml.Extractor
+	policy           atomic.Pointer[persist.Policy]
 	trustedProxies   []*net.IPNet
 	log              zerolog.Logger
 }
@@ -145,6 +149,37 @@ func (s *Server) SetCapture(c *telemetry.Capture) {
 func (s *Server) SetPersist(p *persist.Store, e *ml.Extractor) {
 	s.persist = p
 	s.mlExtractor = e
+}
+
+// SetPolicy sets the policy recorded on events from now on. Call it at
+// startup and after every rules reload.
+func (s *Server) SetPolicy(p *persist.Policy) { s.policy.Store(p) }
+
+// Policy returns the policy currently recorded on events, or nil.
+func (s *Server) Policy() *persist.Policy { return s.policy.Load() }
+
+// newRequestID returns 128 random bits as hex. It identifies one
+// decision across the request log, the trace span and the event row.
+func newRequestID() string {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return ""
+	}
+	return hex.EncodeToString(b[:])
+}
+
+// splitScore separates ML points from rule points. The rule score is
+// what the request would have scored with the ML layer off (capped at
+// 100 like the total), so evaluation can measure what ML adds.
+func splitScore(signals []detector.Signal) (rule, mlPoints int) {
+	for _, sig := range signals {
+		if sig.Name == "ml_agent_score" {
+			mlPoints += sig.Points
+		} else {
+			rule += sig.Points
+		}
+	}
+	return min(max(rule, 0), 100), max(mlPoints, 0)
 }
 
 // ChallengeHandler is optional; nil skips challenge step.
@@ -480,9 +515,12 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	reqID := newRequestID()
+
 	// Log every decision for tuning. Level reflects decision severity so
 	// SigNoz can auto-color: tarpit=error(red), challenge=warn(yellow), rest=info(blue).
 	requestLog(s.log, decision).
+		Str("request_id", reqID).
 		Str("client", clientID).
 		Str("method", r.Method).
 		Str("path", r.URL.Path).
@@ -500,6 +538,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		attribute.String("http.method", r.Method),
 		attribute.String("http.path", r.URL.Path),
 		attribute.String("net.peer.ip", clientID),
+		attribute.String("veilgate.request_id", reqID),
 	)
 	if decision == DecisionTarpit || decision == DecisionChallenge {
 		span.SetStatus(codes.Error, decision.String())
@@ -566,6 +605,14 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
+	// The event is recorded once the response has been written, so it
+	// carries the status code; its timestamp is still decision time.
+	var pev *persist.Event
+	setStatus := func(code int) {
+		if pev != nil {
+			pev.StatusCode = code
+		}
+	}
 	if s.persist != nil {
 		names := make([]string, 0, len(score.Signals))
 		for _, sig := range score.Signals {
@@ -575,7 +622,8 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 		if s.mlExtractor != nil {
 			featuresJSON = s.mlExtractor.Extract(r, 0, r.Header.Get("X-Veilgate-JA4")).JSON()
 		}
-		s.persist.Record(persist.Event{
+		ruleScore, mlPoints := splitScore(score.Signals)
+		pev = &persist.Event{
 			Time:         time.Now().UTC(),
 			ClientID:     clientID,
 			Method:       r.Method,
@@ -586,7 +634,12 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 			Signals:      names,
 			Decision:     decision.String(),
 			FeaturesJSON: featuresJSON,
-		})
+			RequestID:    reqID,
+			RuleScore:    ruleScore,
+			MLPoints:     mlPoints,
+			Policy:       s.policy.Load(),
+		}
+		defer func() { s.persist.Record(*pev) }()
 	}
 
 	// WebSocket upgrades and gRPC streams need protocol-specific handling.
@@ -596,26 +649,31 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	// are useless to non-browser callers.
 	if isHTTP2WebSocketConnect(r) {
 		serveHTTP2WebSocketUnsupported(w, r)
+		setStatus(http.StatusNotImplemented)
 		return
 	}
 	if isWebSocketUpgrade(r) {
 		if decision == DecisionTarpit || decision == DecisionChallenge {
-			serveUpgradeBlocked(w, r, decision)
+			rec := &statusRecorder{ResponseWriter: w}
+			serveUpgradeBlocked(rec, r, decision)
+			setStatus(rec.status)
 		} else {
+			// The connection is hijacked; no status is recorded.
 			s.serveWebSocket(w, r)
 		}
 		return
 	}
 	if isGRPC(r) {
+		rec := &statusRecorder{ResponseWriter: w}
 		if decision == DecisionTarpit || decision == DecisionChallenge {
-			serveGRPCBlocked(w, r, decision)
+			serveGRPCBlocked(rec, r, decision)
 		} else {
-			rec := &statusRecorder{ResponseWriter: w}
 			s.grpcProxy.ServeHTTP(rec, r)
 			if s.tracker != nil && rec.status > 0 {
 				s.tracker.RecordStatus(clientID, rec.status, r.URL.Path, r.Method)
 			}
 		}
+		setStatus(rec.status)
 		return
 	}
 
@@ -636,6 +694,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	default:
 		proxyHandler.ServeHTTP(rec, r)
 	}
+	setStatus(rec.status)
 
 	dur := time.Since(start).Seconds()
 	telemetry.RequestDuration.WithLabelValues(decision.String()).Observe(dur)

@@ -1,6 +1,7 @@
 # Learned rules in SQLite and the ML roadmap
 
-Status: Phase 1 implemented on `feat/learned-rules-db`; Phases 2–6 planned.
+Status: Phases 1–3 implemented (`feat/learned-rules-db`, `feat/public-feeds`,
+`feat/eval-dataset`); Phases 4–6 planned.
 Base: `origin/main` at v1.1.9.
 
 ## Why
@@ -185,7 +186,29 @@ Original plan:
 * Acceptance: the lab benign journeys show no new challenges; verified
   crawler requests skip reverse DNS when the IP is in a published range.
 
-### Phase 3 — v1.3.0: evaluation dataset
+### Phase 3 — v1.3.0: evaluation dataset (implemented)
+
+Shipped as described in [evaluate-detection.md](../how-to/evaluate-detection.md).
+Differences from the plan below:
+
+* `policy_version` is a foreign key to a new `policy_versions` table
+  (build, mode, thresholds, rules-directory SHA-256) rather than free text.
+* Labels hang off `label_batches` (provenance, name, creator, source
+  checksum), so a lab import or review session can be replaced or removed
+  as a unit; `event_labels` has `event_id` and `batch_id` foreign keys,
+  both `ON DELETE CASCADE`. `labeled_by` lives on the batch.
+* Labels are `malicious` / `benign`; the tool or person goes in `actor`.
+* The `event_truth` view resolves one label per event (operator > lab >
+  verified_bot, newest batch first) and leaves out `weak_rule`, which
+  grades the rules against themselves.
+* `rule_score` is the non-ML score capped at 100; `ml_points` is the
+  `ml_agent_score` contribution.
+* Acceptance run: `labels import-lab` + `labels report` on copies of the
+  range databases (store-base-b, store-fix-b, api-base, api-fix) gave the
+  same per-tool requests, passed %, challenges, tarpits, first challenge,
+  first tarpit, seconds to tarpit and peak score as `report.py`.
+
+Original plan:
 
 * `events` gains `request_id`, `status_code`, `rule_score`, `ml_points`,
   `policy_version`, recorded once at decision time (not re-extracted).

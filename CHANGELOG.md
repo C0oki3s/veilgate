@@ -7,6 +7,31 @@ Versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
+## [Unreleased] — v1.3.0
+
+Evaluation dataset. Phase 3 of
+[the learned-rules and ML roadmap](docs/design/learned-rules-and-ml-roadmap.md).
+
+### Added
+
+- **Decision-time event columns (schema v7).** Every event records
+  `request_id` (also on the request log line and trace span),
+  `status_code`, `rule_score` (score without ML points), `ml_points` and
+  `policy_version`. Older rows keep `NULL`. Events are now written after
+  the response so the status is known.
+- **Policy versions.** `policy_versions` records the build, mode,
+  thresholds and a rules-directory fingerprint; the version is
+  recomputed at startup and after every successful rules reload.
+- **Labels.** `label_batches`, `event_labels` (foreign keys to events and
+  batches, cascading deletes) and the `event_truth` view. Provenances:
+  operator, lab, verified_bot, weak_rule; ML points never produce labels.
+- **`veilgate labels`.** `import-lab` (a clients file of ip, tool and
+  optional label), `add` (operator labels by event or client),
+  `derive` (verified_bot, weak_rule), `batches`, `delete`, `report`
+  (per-tool table, recall and false-positive rate), `export` (JSON lines)
+  and `policies`. Mutating commands write audit entries. See
+  [evaluate-detection.md](docs/how-to/evaluate-detection.md).
+
 ## [Unreleased] — v1.2.1
 
 Crawler verification from public reference data. Phase 2 of
