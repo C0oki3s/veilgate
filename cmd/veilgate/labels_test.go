@@ -95,6 +95,13 @@ func TestRunLabelsEndToEnd(t *testing.T) {
 	}
 
 	exp := filepath.Join(dir, "out.jsonl")
+	// A pre-existing world-readable file is tightened before writing.
+	if err := os.WriteFile(exp, []byte("old"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(exp, 0o644); err != nil {
+		t.Fatal(err)
+	}
 	if out := run(0, "export", "-db", db, "-out", exp); !strings.Contains(out, "wrote 5 labelled events") {
 		t.Fatalf("export: %s", out)
 	}

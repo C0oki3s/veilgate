@@ -325,6 +325,13 @@ func runLabels(args []string, stdout, stderr io.Writer) int {
 				fmt.Fprintf(stderr, "labels export: %v\n", err)
 				return 1
 			}
+			// The mode above applies only to new files; an existing file
+			// keeps its mode unless it is tightened before writing.
+			if err := f.Chmod(0o600); err != nil {
+				f.Close()
+				fmt.Fprintf(stderr, "labels export: %v\n", err)
+				return 1
+			}
 			w = f
 		}
 		bw := bufio.NewWriter(w)

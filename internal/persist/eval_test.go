@@ -390,3 +390,94 @@ func TestEvalReportAndExport(t *testing.T) {
 		t.Errorf("weak export:\n%s", buf.String())
 	}
 }
+
+// CR-1: several processes opening one v6 database at once must all
+// succeed; the column migration is serialized.
+func TestConcurrentOpenMigratesOnce(t *testing.T) {
+	for trial := 0; trial < 3; trial++ {
+		path := filepath.Join(t.TempDir(), "events.db")
+		old, err := sql.Open("sqlite", "file:"+path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// VeilGate databases are WAL; switching journal mode is not what
+		// this test is about.
+		if _, err := old.Exec(`PRAGMA journal_mode=WAL`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := old.Exec(`
+			CREATE TABLE schema_version (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL);
+			INSERT INTO schema_version VALUES (6, '2026-01-01T00:00:00Z');
+			CREATE TABLE events (id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL, client_id TEXT NOT NULL,
+				method TEXT NOT NULL, path TEXT NOT NULL, user_agent TEXT NOT NULL, header_bitmap INTEGER NOT NULL,
+				ja3 TEXT, ja4 TEXT, score INTEGER NOT NULL, signals_json TEXT NOT NULL, decision TEXT NOT NULL,
+				features_json TEXT NOT NULL);`); err != nil {
+			t.Fatal(err)
+		}
+		old.Close()
+		const n = 8
+		errs := make(chan error, n)
+		for i := 0; i < n; i++ {
+			go func() {
+				s, err := Open(Config{Path: path, QueueSize: 4})
+				if err == nil {
+					s.Close()
+				}
+				errs <- err
+			}()
+		}
+		for i := 0; i < n; i++ {
+			if err := <-errs; err != nil {
+				t.Fatalf("trial %d: concurrent open: %v", trial, err)
+			}
+		}
+	}
+}
+
+// CR-1: events are inserted when their response finishes, so a fast
+// later request can get a lower id than a slow earlier one. Numbering
+// and ordering follow decision time, and timestamps with different
+// fractional widths compare chronologically.
+func TestReportOrdersByDecisionTime(t *testing.T) {
+	s := newTestStore(t)
+	ins := func(ts, decision string) {
+		t.Helper()
+		if _, err := s.db.Exec(`INSERT INTO events (ts, client_id, method, path, user_agent, header_bitmap,
+			score, signals_json, decision, features_json) VALUES (?, 'x', 'GET', '/', '', 0, 0, '[]', ?, '{}')`, ts, decision); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Inserted out of order: the passed request (later) lands first.
+	ins("2026-12-01T10:00:00.5Z", "real")
+	ins("2026-12-01T10:00:00Z", "tarpit")
+	if _, err := s.LabelClients(LabelBatch{Provenance: ProvenanceLab, Name: "r", CreatedBy: "t"},
+		[]ClientLabel{{ClientID: "x", Label: LabelMalicious, Actor: "sqlmap", Confidence: 1}}, EventRange{}, false); err != nil {
+		t.Fatal(err)
+	}
+	rows, _, err := s.EvalReport(EventRange{})
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("%+v %v", rows, err)
+	}
+	r := rows[0]
+	if *r.FirstChallenge != 1 || *r.FirstTarpit != 1 || *r.SecToTarpit != 0 {
+		t.Fatalf("first_challenge %d first_tarpit %d sec_to_tarpit %v; want 1, 1, 0",
+			*r.FirstChallenge, *r.FirstTarpit, *r.SecToTarpit)
+	}
+	at := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	if rows, _, _ := s.EvalReport(EventRange{Since: at}); len(rows) != 1 || rows[0].Requests != 2 {
+		t.Fatalf("since 10:00:00 must include 10:00:00.5: %+v", rows)
+	}
+	if rows, _, _ := s.EvalReport(EventRange{Until: at}); len(rows) != 0 {
+		t.Fatalf("until 10:00:00 must exclude both: %+v", rows)
+	}
+	if rows, _, _ := s.EvalReport(EventRange{Since: at.Add(100 * time.Millisecond)}); len(rows) != 1 || rows[0].Requests != 1 {
+		t.Fatalf("since 10:00:00.1: %+v", rows)
+	}
+	var buf bytes.Buffer
+	if _, err := s.ExportLabelled(&buf, EventRange{}, false); err != nil {
+		t.Fatal(err)
+	}
+	if first := strings.SplitN(buf.String(), "\n", 2)[0]; !strings.Contains(first, `"decision":"tarpit"`) {
+		t.Fatalf("export must start with the earlier decision: %s", first)
+	}
+}

@@ -72,15 +72,18 @@ type EventRange struct {
 	Until time.Time
 }
 
+// where compares chronologically through julianday(): stored timestamps
+// are RFC 3339 with a variable number of fractional digits, so text
+// comparison puts "10:00:00.5Z" before "10:00:00Z".
 func (r EventRange) where(col string) (string, []any) {
 	var conds []string
 	var args []any
 	if !r.Since.IsZero() {
-		conds = append(conds, col+" >= ?")
+		conds = append(conds, "julianday("+col+") >= julianday(?)")
 		args = append(args, r.Since.UTC().Format(time.RFC3339Nano))
 	}
 	if !r.Until.IsZero() {
-		conds = append(conds, col+" < ?")
+		conds = append(conds, "julianday("+col+") < julianday(?)")
 		args = append(args, r.Until.UTC().Format(time.RFC3339Nano))
 	}
 	if len(conds) == 0 {
@@ -379,13 +382,15 @@ type EvalSummary struct {
 }
 
 // evalReportSQL is the benchmark table. Requests are numbered per actor
-// in arrival order so first_challenge / first_tarpit are "the n-th
-// request from this actor"; sec_to_tarpit is measured from that actor's
-// first labelled request.
+// in decision-time order (ts, then id), so first_challenge / first_tarpit
+// are "the n-th request from this actor" even though events are inserted
+// when their response finishes; sec_to_tarpit is measured from that
+// actor's first labelled request. Times go through julianday() because
+// stored timestamps have a variable number of fractional digits.
 const evalReportSQL = `
 WITH t AS (
-	SELECT e.id, e.ts, e.client_id, e.score, e.rule_score, e.decision, et.actor, et.label,
-	       ROW_NUMBER() OVER (PARTITION BY et.actor ORDER BY e.id) AS n
+	SELECT e.id, julianday(e.ts) AS jd, e.client_id, e.score, e.rule_score, e.decision, et.actor, et.label,
+	       ROW_NUMBER() OVER (PARTITION BY et.actor ORDER BY julianday(e.ts), e.id) AS n
 	FROM events e JOIN event_truth et ON et.event_id = e.id
 	WHERE %s
 )
@@ -395,10 +400,10 @@ SELECT actor, MIN(label), MAX(label), COUNT(DISTINCT client_id), COUNT(*),
        SUM(decision = 'tarpit'),
        MIN(CASE WHEN decision IN ('challenge', 'tarpit') THEN n END),
        MIN(CASE WHEN decision = 'tarpit' THEN n END),
-       (julianday(MIN(CASE WHEN decision = 'tarpit' THEN ts END)) - julianday(MIN(ts))) * 86400.0,
+       (MIN(CASE WHEN decision = 'tarpit' THEN jd END) - MIN(jd)) * 86400.0,
        MAX(score),
        MAX(rule_score)
-FROM t GROUP BY actor ORDER BY MIN(id)`
+FROM t GROUP BY actor ORDER BY MIN(jd), MIN(id)`
 
 // EvalReport returns the per-actor benchmark table and the confusion
 // matrix for labelled events in r.
@@ -515,7 +520,7 @@ type LabelledEvent struct {
 }
 
 // ExportLabelled writes one JSON object per labelled event in r, in
-// event order, using the event_truth label (or, with weak, also events
+// decision-time order, using the event_truth label (or, with weak, also events
 // whose only label is weak_rule). It returns the number of rows written.
 func (s *Store) ExportLabelled(w io.Writer, r EventRange, weak bool) (int, error) {
 	cond, args := r.where("e.ts")
@@ -537,7 +542,7 @@ func (s *Store) ExportLabelled(w io.Writer, r EventRange, weak bool) (int, error
 		       e.decision, COALESCE(e.policy_version, ''), e.signals_json,
 		       t.label, t.actor, t.provenance, t.confidence
 		FROM events e JOIN `+labels+` t ON t.event_id = e.id
-		WHERE `+cond+` ORDER BY e.id`, args...)
+		WHERE `+cond+` ORDER BY julianday(e.ts), e.id`, args...)
 	if err != nil {
 		return 0, err
 	}
@@ -579,9 +584,19 @@ func nullIntPtr(v sql.NullInt64) *int {
 
 // migrateEventColumns adds the v7 decision-time columns to events and
 // the unique request_id index. It is idempotent.
+//
+// Inspection and ALTERs run in one transaction, which the DSN makes
+// BEGIN IMMEDIATE: two processes opening the same v6 database at once
+// (a proxy and a CLI command) serialize here instead of both adding the
+// same column, where the loser would fail with "duplicate column name".
 func migrateEventColumns(db *sql.DB) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
 	have := map[string]bool{}
-	rows, err := db.Query(`SELECT name FROM pragma_table_info('events')`)
+	rows, err := tx.Query(`SELECT name FROM pragma_table_info('events')`)
 	if err != nil {
 		return err
 	}
@@ -601,12 +616,14 @@ func migrateEventColumns(db *sql.DB) error {
 		if have[c.name] {
 			continue
 		}
-		if _, err := db.Exec(`ALTER TABLE events ADD COLUMN ` + c.name + ` ` + c.decl); err != nil {
+		if _, err := tx.Exec(`ALTER TABLE events ADD COLUMN ` + c.name + ` ` + c.decl); err != nil {
 			return fmt.Errorf("add events.%s: %w", c.name, err)
 		}
 	}
-	_, err = db.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS ux_events_request_id ON events(request_id) WHERE request_id IS NOT NULL`)
-	return err
+	if _, err := tx.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS ux_events_request_id ON events(request_id) WHERE request_id IS NOT NULL`); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // ensurePolicy inserts p into policy_versions inside tx if it is not

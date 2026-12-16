@@ -205,7 +205,9 @@ func recordSchemaVersion(db *sql.DB) error {
 		return nil
 	}
 	_, err := db.Exec(
-		`INSERT INTO schema_version (version, applied_at) VALUES (?, ?)`,
+		// ON CONFLICT: another process opening the same database may
+		// record the version between the read above and this insert.
+		`INSERT INTO schema_version (version, applied_at) VALUES (?, ?) ON CONFLICT (version) DO NOTHING`,
 		schemaVersion, time.Now().UTC().Format(time.RFC3339),
 	)
 	return err
