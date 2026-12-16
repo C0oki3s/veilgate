@@ -5,8 +5,11 @@
 > **Reload:** restart required.
 
 Shadow engines look at a copy of each request **after** VeilGate has
-answered it and record what they would have done. They add no points,
-never challenge or tarpit, and never delay a response. Their verdicts are
+answered it and record what they would have done. They add no points
+and never challenge or tarpit. Evaluation runs on worker goroutines; the
+request path only copies the headers and the body prefix it reads (in the
+CR-1 lab run, p50 latency rose from about 5.5–6.0 ms to 6.4 ms at
+concurrency 8, with overlapping p99). Their verdicts are
 stored next to the event so you can measure an engine against labelled
 traffic before deciding whether it should ever influence routing.
 
@@ -77,6 +80,12 @@ Evaluation takes about 2 ms per request (8–9 ms at p99 in the lab) on a
 worker goroutine. When the queue is full the request is recorded with a
 `skipped` verdict instead of waiting, so a traffic spike costs coverage,
 not latency. Watch `veilgate_shadow_verdicts_total{outcome="skipped"}`.
+
+Each queued request holds its headers and up to `body_limit_bytes` of
+body until a worker takes it, so a full queue can hold roughly
+`queue_size × (body_limit_bytes + header size)`: about 70 MiB at the
+defaults with 64 KiB bodies, but up to 8 GiB at `queue_size: 8192` and
+`body_limit_bytes: 1048576`. Raise one or the other, not both.
 
 ## What the engine sees
 
