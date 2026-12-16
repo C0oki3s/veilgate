@@ -283,8 +283,37 @@ var eventColumns = []struct{ name, decl string }{
 	{"policy_version", "TEXT REFERENCES policy_versions(version) ON DELETE RESTRICT"},
 }
 
+// shadowDDL (v8) stores what shadow engines (OWASP CRS via Coraza)
+// would have done with each event. One verdict per (event, engine);
+// matched rule ids go in a child table so false-positive sources can be
+// ranked with a join. Both cascade from events.
+const shadowDDL = `
+CREATE TABLE IF NOT EXISTS shadow_verdicts (
+	id             INTEGER PRIMARY KEY,
+	event_id       INTEGER NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+	engine         TEXT    NOT NULL CHECK (length(engine) > 0),
+	engine_version TEXT    NOT NULL,
+	status         TEXT    NOT NULL CHECK (status IN ('evaluated','skipped','error')),
+	would_points   INTEGER NOT NULL CHECK (would_points >= 0),
+	would_block    INTEGER NOT NULL CHECK (would_block IN (0, 1)),
+	body_bytes     INTEGER NOT NULL CHECK (body_bytes >= 0),
+	body_truncated INTEGER NOT NULL CHECK (body_truncated IN (0, 1)),
+	duration_us    INTEGER NOT NULL CHECK (duration_us >= 0),
+	error          TEXT,
+	CHECK (status = 'evaluated' OR (would_points = 0 AND would_block = 0)),
+	UNIQUE (event_id, engine)
+);
+
+CREATE TABLE IF NOT EXISTS shadow_verdict_rules (
+	verdict_id INTEGER NOT NULL REFERENCES shadow_verdicts(id) ON DELETE CASCADE,
+	rule_id    INTEGER NOT NULL CHECK (rule_id > 0),
+	PRIMARY KEY (verdict_id, rule_id)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_shadow_rules_rule ON shadow_verdict_rules(rule_id);
+`
+
 // schemaVersion 5 adds the learned rule tables and retires
 // rule_candidates (migrated by migrateLegacyCandidates); 6 adds the
 // public feed provenance tables; 7 adds the evaluation dataset tables
-// and the decision-time event columns.
-const schemaVersion = 7
+// and the decision-time event columns; 8 adds shadow verdicts.
+const schemaVersion = 8

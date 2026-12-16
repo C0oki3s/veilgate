@@ -42,6 +42,9 @@ type Event struct {
 	RuleScore  int // score from non-ML signals, capped at 100
 	MLPoints   int // points from ML signals
 	Policy     *Policy
+
+	// Shadow verdicts (schema v8), stored with the event.
+	Shadow []ShadowVerdict
 }
 
 // RollupDelta is one (feature, bucket, label) increment applied by the
@@ -172,6 +175,10 @@ func Open(cfg Config) (*Store, error) {
 	if err := migrateEventColumns(db); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("persist: migrate events: %w", err)
+	}
+	if _, err := db.Exec(shadowDDL); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("persist: shadow ddl: %w", err)
 	}
 	if err := migrateLegacyCandidates(db); err != nil {
 		db.Close()
@@ -351,14 +358,20 @@ commit:
 					policy = e.Policy.Version
 				}
 			}
-			if _, err := stmt.Exec(
+			res, err := stmt.Exec(
 				e.Time.UTC().Format(time.RFC3339Nano),
 				e.ClientID, e.Method, e.Path, e.UserAgent, e.HeaderBitmap,
 				e.JA3, e.JA4, e.Score, string(sigJSON), e.Decision, e.FeaturesJSON,
 				reqID, status, rule, ml, policy,
-			); err != nil {
+			)
+			if err != nil {
 				// keep draining — one bad row shouldn't abort the batch.
 				continue
+			}
+			if len(e.Shadow) > 0 {
+				if id, err := res.LastInsertId(); err == nil {
+					insertShadow(tx, id, e.Shadow)
+				}
 			}
 		}
 		stmt.Close()
