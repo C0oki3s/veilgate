@@ -132,6 +132,9 @@ policies:  3c969d913220eec5
   whether ML points were needed to cross a threshold.
 - Recall and false-positive rate are per request: a malicious event is
   caught when it was challenged or tarpitted.
+- Ordering and `-since`/`-until` use SQLite's `julianday()`, which
+  resolves to about a millisecond: two requests from one actor decided
+  within the same millisecond may be numbered in insertion order.
 
 `-json` prints the same data for scripts. The SQL is in
 `internal/persist/eval.go` (`evalReportSQL`).
