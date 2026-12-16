@@ -256,6 +256,11 @@ Original plan:
 * Acceptance: false-positive rate on lab benign journeys and the e-commerce
   storefront is measured before any points are assigned.
 
+Follow-up from the Phase 4 lab: request-body inspection gaps and CRS
+false-positive tuning are planned as small pieces in
+[body-inspection-and-crs-tuning.md](body-inspection-and-crs-tuning.md).
+Its piece B7 (learned CRS rule weights) feeds Phase 5.
+
 ### Phase 5 — v1.4.0: ML corrections and per-app baseline
 
 * Separate switches: `learn`, `shadow`, `enforce`.
