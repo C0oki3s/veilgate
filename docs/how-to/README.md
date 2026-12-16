@@ -17,6 +17,7 @@ operator hits during install or day-2 ops.
 | [Protect an SPA + API on different subdomains](protect-multi-origin.md) | Frontend on `app.example.com`, API on `api.example.com` behind veilgate |
 | [Authenticate server-to-server callers with HMAC](server-to-server-hmac.md) | Internal services, mobile apps, webhooks — anything without a JS runtime |
 | [Promote learned rules](promote-learned-rules.md) | Once the miner has been running for a week |
+| [Measure detection with labelled events](evaluate-detection.md) | After a lab run or an incident review, to get recall and false-positive rate per tool and policy |
 | [Handle a Right-to-Erasure (RTBF) request](handle-rtbf.md) | When a data-subject deletion arrives |
 | [Monitor with Prometheus + Grafana](monitor-with-prometheus.md) | When you want history, not just live metrics |
 | [Install community rules](install-community-rules.md) | Pull the latest community-maintained detection rules from veilgate-rules |

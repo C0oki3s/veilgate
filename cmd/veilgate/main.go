@@ -274,6 +274,8 @@ func main() {
 			os.Exit(runLearned(os.Args[2:], os.Stdout, os.Stderr))
 		case "feeds":
 			os.Exit(runFeeds(os.Args[2:], os.Stdout, os.Stderr))
+		case "labels":
+			os.Exit(runLabels(os.Args[2:], os.Stdout, os.Stderr))
 		case "update-rules":
 			runUpdateRules(os.Args[2:])
 			return
@@ -834,6 +836,7 @@ func main() {
 
 	dash := telemetry.NewDashboard(dashboardHolder)
 
+	var policyRefresh func(reason string)
 	srv, err := proxy.NewServer(cfg, scorer, tp, ch, dash, log)
 	if err != nil {
 		log.Fatal().Err(err).Msg("build server")
@@ -841,6 +844,24 @@ func main() {
 	srv.SetTracker(tracker)
 	if store != nil {
 		srv.SetPersist(store, mlExtractor)
+		refreshPolicy := func(reason string) {
+			var exclude []string
+			if rel, ok := relInside(cfg.RulesDir, sigRec.OutputPath()); ok {
+				exclude = append(exclude, rel)
+			}
+			p, err := buildPolicy(cfg, version, exclude...)
+			if err != nil {
+				log.Warn().Err(err).Str("reason", reason).Msg("policy version: could not fingerprint rules; keeping previous")
+				return
+			}
+			if prev := srv.Policy(); prev == nil || prev.Version != p.Version {
+				log.Info().Str("policy_version", p.Version).Str("rules_sha256", p.RulesSHA256).
+					Int("rules_files", p.RulesFiles).Str("reason", reason).Msg("policy version")
+			}
+			srv.SetPolicy(p)
+		}
+		refreshPolicy("startup")
+		policyRefresh = refreshPolicy
 	}
 
 	// Build the alternate-authenticator chain. Disabled verifiers
@@ -892,6 +913,9 @@ func main() {
 	if w, err := rules.NewWatcher(cfg.RulesDir); err != nil {
 		log.Warn().Err(err).Msg("rules watcher disabled")
 	} else if w != nil {
+		if policyRefresh != nil {
+			w.OnReload(func(name string) { policyRefresh("reload:" + name) })
+		}
 		w.Register("detector.yaml", func() error {
 			d, err := rules.LoadDetector(cfg.RulesDir)
 			if err != nil {

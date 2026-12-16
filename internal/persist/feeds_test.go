@@ -60,7 +60,7 @@ VALUES (999, 'p', ?, 1, 't', 't')`, strings.Repeat("a", 64)); err == nil {
 	}
 	var v int
 	s.db.QueryRow(`SELECT MAX(version) FROM schema_version`).Scan(&v)
-	if v != 6 {
-		t.Fatalf("schema version %d, want 6", v)
+	if v < 6 {
+		t.Fatalf("schema version %d, want >= 6", v)
 	}
 }

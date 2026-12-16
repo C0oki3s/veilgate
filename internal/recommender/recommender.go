@@ -317,6 +317,9 @@ func (r *Recommender) interval() time.Duration {
 	return 24 * time.Hour
 }
 
+// OutputPath is where WriteSuggestions writes its report.
+func (r *Recommender) OutputPath() string { return r.writePath() }
+
 func (r *Recommender) writePath() string {
 	wpath := "signal_suggestions.yaml"
 	if m := r.loadML(); m != nil && m.SignalRecommender.WritePath != "" {
